@@ -68,6 +68,31 @@ window.CQ_CATALOG = [
     }
   },
   {
+    id: 'northern-europe',
+    type: 'hosted',
+    url: 'activities/northern-europe/',
+    langParam: 'lang',
+    subjects: ['geography', 'dutch'],
+    languages: ['he', 'en', 'nl', 'ru'],
+    illustration: 'assets/img/northern-europe.svg',
+    fallbackIcon: '🗺️',
+    title: {
+      he: 'צפון אירופה',
+      en: 'Northern Europe',
+      nl: 'Noord-Europa'
+    },
+    description: {
+      he: '28 שמות בהולנדית על מפת צפון אירופה, כולל 9 שמות בונוס. תרגלו במפה, בכרטיסיות ובחידוני כתיב.',
+      en: 'Practise 28 Dutch names on a map of Northern Europe, including 9 Plus TOPO names, with flashcards and spelling quizzes.',
+      nl: 'Oefen 28 namen op de kaart van Noord-Europa, waarvan 9 voor Plus TOPO, met flitskaarten en spellingquizzen.'
+    },
+    cta: {
+      he: 'מתרגלים את צפון אירופה',
+      en: 'Explore Northern Europe',
+      nl: 'Verken Noord-Europa'
+    }
+  },
+  {
     id: 'cito-words',
     type: 'hosted',
     url: 'activities/cito-words/',

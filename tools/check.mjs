@@ -25,6 +25,7 @@ for (const [key, tr] of Object.entries(SUBJECTS)) for (const lang of LANGS) if (
 
 // 2) Catalog entries are complete and point at real files
 const html = readFileSync(root + 'site/index.html', 'utf8');
+const topoTemplate = readFileSync(root + 'tools/topo.html', 'utf8');
 const ids = new Set();
 for (const e of CATALOG) {
   const where = `catalog "${e.id}"`;
@@ -40,7 +41,8 @@ for (const e of CATALOG) {
     if (!e.url.endsWith('/') || e.url.startsWith('/') || e.url.startsWith('http')) fail(`${where}: hosted url must be relative and end with "/" (e.g. activities/${e.id}/)`);
     else if (!existsSync(root + 'site/' + e.url + 'index.html')) fail(`${where}: site/${e.url}index.html not found`);
     else {
-      const page = readFileSync(root + 'site/' + e.url + 'index.html', 'utf8');
+      const source = readFileSync(root + 'site/' + e.url + 'index.html', 'utf8');
+      const page = source.includes('<!-- topo:head -->') ? source + topoTemplate : source;
       if (!page.includes('href="../../"')) fail(`${where}: the activity has no return link to the hub (href="../../")`);
       if (/https:\/\/(cdn\.tailwindcss\.com|unpkg\.com|fonts\.googleapis\.com|cdn\.jsdelivr\.net|raw\.githubusercontent\.com)/.test(page)) fail(`${where}: loads code or fonts from another site; bundle them locally`);
     }

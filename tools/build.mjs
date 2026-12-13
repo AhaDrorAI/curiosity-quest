@@ -39,8 +39,13 @@ const walk = (dir) => readdirSync(dir).flatMap((f) => {
   const p = join(dir, f);
   return statSync(p).isDirectory() ? walk(p) : [p];
 });
+const [topoHead, topoBody] = readFileSync(join(root, 'tools/topo.html'), 'utf8').split('<!-- topo:body -->\n');
 for (const file of walk(join(root, 'dist')).filter((f) => f.endsWith('.html'))) {
   const html = readFileSync(file, 'utf8');
-  if (html.includes('__SITE_URL__')) writeFileSync(file, html.replaceAll('__SITE_URL__', SITE_URL));
+  const built = html
+    .replaceAll('__SITE_URL__', () => SITE_URL)
+    .replace('<!-- topo:head -->\n', () => topoHead)
+    .replace('<!-- topo:body -->\n', () => topoBody);
+  if (built !== html) writeFileSync(file, built);
 }
 console.log(`Built dist/ for ${SITE_URL}`);
