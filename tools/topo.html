@@ -1,0 +1,2231 @@
+    <script>
+        // Choose the language before anything is drawn: ?lang= link > saved choice > browser language > Hebrew.
+        (function () {
+            var supported = ['he', 'ru', 'en', 'nl'], lang = null;
+            try { var q = new URLSearchParams(location.search).get('lang'); if (supported.indexOf(q) > -1) lang = q; } catch (e) {}
+            if (!lang) { try { var s = localStorage.getItem('topo_app_lang'); if (supported.indexOf(s) > -1) lang = s; } catch (e) {} }
+            if (!lang) { var nav = (navigator.languages || [navigator.language || '']); for (var i = 0; i < nav.length && !lang; i++) { var c = String(nav[i]).slice(0, 2).toLowerCase(); if (c === 'iw') c = 'he'; if (supported.indexOf(c) > -1) lang = c; } }
+            window.__TOPO_START_LANG = lang || 'he';
+            document.documentElement.lang = window.__TOPO_START_LANG;
+            document.documentElement.dir = window.__TOPO_START_LANG === 'he' ? 'rtl' : 'ltr';
+        })();
+    </script>
+    <!-- Everything is bundled locally: no CDNs, no Google Fonts, no third-party data files. -->
+    <link rel="stylesheet" href="../../assets/fonts/fonts.css">
+    <link rel="stylesheet" href="../western-europe/app.css">
+    <link rel="stylesheet" href="../western-europe/vendor/leaflet/leaflet.css">
+    <script src="../western-europe/vendor/leaflet/leaflet.js"></script>
+    <script src="region.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Rubik', sans-serif;
+            background-color: #f1f5f9;
+            overflow-x: hidden;
+        }
+
+        /* מניעת קפיצות בסימוני המפה של Leaflet - גודל קבוע ומוחלט של 28x28 פיקסלים */
+        [data-speech-available="false"] .topo-speech { display: none; }
+        @media (max-width: 639px) {
+            #activity-heading { overflow-wrap: anywhere; }
+            .compact-map #map-stage { height: 360px; }
+        }
+        .topo-marker-wrapper {
+            background: transparent !important;
+            border: none !important;
+        }
+        .topo-pin {
+            width: 28px;
+            height: 28px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: 'Rubik', sans-serif;
+            font-weight: 800;
+            font-size: 12px;
+            line-height: 1;
+            color: #ffffff;
+            border: 2px solid #ffffff;
+            box-shadow: 0 2px 5px rgba(15, 23, 42, 0.45);
+            cursor: pointer;
+            user-select: none;
+            transition: background-color 0.15s ease, box-shadow 0.15s ease;
+            position: relative;
+        }
+        .topo-pin:hover {
+            box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.85), 0 3px 8px rgba(0,0,0,0.4);
+            z-index: 1000 !important;
+        }
+        .topo-pin.selected-pin {
+            box-shadow: 0 0 0 4px #f59e0b, 0 0 14px rgba(245, 158, 11, 0.95) !important;
+            z-index: 1100 !important;
+        }
+        .topo-pin.correct-pin {
+            background-color: #047857 !important;
+            border-color: #ecfdf5 !important;
+            box-shadow: 0 0 0 4px #059669 !important;
+        }
+        .topo-pin.wrong-pin {
+            background-color: #b91c1c !important;
+            border-color: #fef2f2 !important;
+            box-shadow: 0 0 0 4px #dc2626 !important;
+        }
+
+        /* Quiz modes: plain dots with no letter or number, like the blind map in the school test.
+           The 28x28 box stays as the click/touch target; only a small dot is drawn inside it. */
+        .topo-pin.quiz-dot,
+        .topo-pin.quiz-dot:hover,
+        .topo-pin.quiz-dot.selected-pin,
+        .topo-pin.quiz-dot.correct-pin,
+        .topo-pin.quiz-dot.wrong-pin {
+            background: transparent !important;
+            border-color: transparent !important;
+            box-shadow: none !important;
+            border-radius: 9999px;
+        }
+        .topo-pin.quiz-dot::before {
+            content: '';
+            width: 14px;
+            height: 14px;
+            border-radius: 9999px;
+            background: #1e293b;
+            border: 2px solid #ffffff;
+            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.5);
+            transition: background-color 0.15s ease, box-shadow 0.15s ease;
+        }
+        .topo-pin.quiz-dot:hover::before { box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.85); }
+        .topo-pin.quiz-dot.selected-pin::before { width: 18px; height: 18px; background: #f59e0b; box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.4), 0 0 12px rgba(245, 158, 11, 0.95); }
+        .topo-pin.quiz-dot.correct-pin::before { width: 18px; height: 18px; background: #047857; }
+        .topo-pin.quiz-dot.wrong-pin::before { width: 18px; height: 18px; background: #b91c1c; }
+
+        /* Mini map on flashcards and in the written quiz: the place is shown by its location only */
+        .mini-map { display: block; width: 100%; height: auto; }
+        .mini-map path, .mini-map rect { vector-effect: non-scaling-stroke; } /* the zoomed inset keeps thin lines */
+        .mini-map .mm-sea { fill: #cde6f5; }
+        .mini-map .mm-land { fill: #eef2f6; stroke: #94a3b8; stroke-width: 0.6; stroke-linejoin: round; }
+        .mini-map .mm-study { fill: #fef9c3; stroke: #475569; stroke-width: 0.9; }
+        .mini-map .mm-river { fill: none; stroke: #0284c7; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; opacity: 0.85; }
+        .mini-map .mm-frame { fill: none; stroke: #0f172a; stroke-width: 1.5; }
+        .mini-map .mm-zoom-box { fill: none; stroke: #0f172a; stroke-width: 1.2; stroke-dasharray: 3 2; }
+        .mini-map .mm-dot { fill: #e11d48; stroke: #ffffff; stroke-width: 2; }
+        .mini-map .mm-halo { fill: rgba(225, 29, 72, 0.22); }
+
+        /* תווית שם מרחפת מעל הסימון מבלי לשנות את גודל האייקון עצמו */
+        .topo-pin-label {
+            position: absolute;
+            top: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(15, 23, 42, 0.92);
+            color: #ffffff;
+            font-size: 10.5px;
+            font-weight: 700;
+            padding: 1px 6px;
+            border-radius: 4px;
+            white-space: nowrap;
+            pointer-events: none;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+            direction: ltr;
+        }
+
+        /* צורות הסימונים לפי קטגוריה */
+        .pin-Landen { background-color: #b45309; border-radius: 6px; }
+        .pin-Hoofdsteden { background-color: #e11d48; border-radius: 9999px; }
+        .pin-Steden { background-color: #7c3aed; border-radius: 9999px; }
+        .pin-Wateren { background-color: #0369a1; border-radius: 9999px; font-style: italic; }
+        .pin-Gebieden { background-color: #047857; border-radius: 6px; }
+        .pin-Gebergten { background-color: #78350f; border-radius: 6px; }
+        .pin-Plus { background-color: #4f46e5; border-radius: 6px; font-size: 10.5px; }
+
+        /* אנימציית כרטיסיות בגובה קבוע */
+        .perspective-1000 { perspective: 1000px; }
+        .transform-style-3d { transform-style: preserve-3d; transition: transform 0.45s cubic-bezier(0.4, 0, 0.2, 1); }
+        .backface-hidden { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+        .rotate-y-180 { transform: rotateY(180deg); }
+
+        /* התאמת בקרי Leaflet */
+        .leaflet-container {
+            font-family: 'Rubik', sans-serif;
+            background-color: #cde6f5;
+        }
+
+        /* סרגלי גלילה עדינים */
+        ::-webkit-scrollbar { width: 7px; height: 7px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 4px; }
+
+        /* Header tabs and language buttons: the active one is marked with aria-pressed="true" */
+        .main-tab-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 4px; border-radius: 8px; font-size: 11px; line-height: 1.2; font-weight: 600; color: #cbd5e1; text-align: center; transition: background-color .15s ease, color .15s ease; }
+        .main-tab-btn:hover { background: #334155; color: #fff; }
+        .main-tab-btn[aria-pressed="true"] { background: #14b8a6; color: #020617; font-weight: 800; }
+        @media (min-width: 640px) { .main-tab-btn { flex-direction: row; gap: 6px; font-size: 14px; padding: 6px 12px; } }
+        .lang-switch-btn[aria-pressed="true"] { background: #f59e0b; color: #020617; font-weight: 800; }
+        [dir="rtl"] .back-arrow { transform: scaleX(-1); }
+
+        /* Visible keyboard focus everywhere (mouse clicks don't show it) */
+        :focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; border-radius: 6px; }
+        .leaflet-marker-icon:focus-visible { outline: none; }
+        .leaflet-marker-icon:focus-visible .topo-pin { box-shadow: 0 0 0 4px #f59e0b, 0 0 0 7px #0f172a !important; z-index: 1200 !important; }
+
+        /* Skip link: hidden until a keyboard user tabs to it */
+        .skip-link { position: absolute; inset-inline-start: 8px; top: -60px; z-index: 2000; background: #f59e0b; color: #0f172a; font-weight: 800; padding: 8px 14px; border-radius: 10px; }
+        .skip-link:focus { top: 8px; }
+
+        /* Respect "reduce motion" settings: no card flip spin, no animated transitions */
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; scroll-behavior: auto !important; }
+        }
+    </style>
+<!-- topo:body -->
+<body class="text-slate-800 min-h-screen flex flex-col">
+
+    <a href="#main-content" class="skip-link" id="skip-link">Skip to content</a>
+
+    <!-- סרגל עליון: שורה 1 = חזרה למרכז + כותרת + שפה, שורה 2 (בטלפון) = לשוניות -->
+    <header class="bg-slate-900 text-white shadow-md sticky top-0 z-[1100] border-b border-slate-700">
+        <div class="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                <a href="../../" id="back-to-hub" class="shrink-0 inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl px-2.5 py-2 text-xs font-bold text-amber-300 transition">
+                    <span aria-hidden="true" class="back-arrow inline-block">←</span><span id="txt-back-hub">All adventures</span>
+                </a>
+                <div class="min-w-0">
+                    <h1 id="activity-heading" class="text-sm sm:text-lg font-extrabold tracking-tight leading-tight sm:truncate" lang="nl" dir="ltr"><span class="hidden sm:inline">Topo </span><span id="activity-name"></span><span class="hidden sm:inline"> • Cito 100</span></h1>
+                    <p id="hdr-subtitle" class="text-[11px] text-slate-400 hidden md:block truncate"></p>
+                </div>
+            </div>
+
+            <!-- בורר שפות (עברית, רוסית, אנגלית, הולנדית) - טקסט במקום דגלים, שמוצגים כאותיות ב-Windows -->
+            <div role="group" id="lang-group" aria-label="Language" class="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-0.5 text-xs font-bold shrink-0">
+                <button type="button" onclick="setAppLanguage('he')" id="lang-btn-he" lang="he" aria-label="עברית" aria-pressed="false" class="lang-switch-btn px-2 py-1.5 rounded-lg text-slate-300 hover:text-white transition">עב</button>
+                <button type="button" onclick="setAppLanguage('ru')" id="lang-btn-ru" lang="ru" aria-label="Русский" aria-pressed="false" class="lang-switch-btn px-2 py-1.5 rounded-lg text-slate-300 hover:text-white transition">RU</button>
+                <button type="button" onclick="setAppLanguage('en')" id="lang-btn-en" lang="en" aria-label="English" aria-pressed="false" class="lang-switch-btn px-2 py-1.5 rounded-lg text-slate-300 hover:text-white transition">EN</button>
+                <button type="button" onclick="setAppLanguage('nl')" id="lang-btn-nl" lang="nl" aria-label="Nederlands" aria-pressed="false" class="lang-switch-btn px-2 py-1.5 rounded-lg text-slate-300 hover:text-white transition">NL</button>
+            </div>
+
+            <!-- כפתורי ניווט ראשיים: ארבעה טורים שווים בטלפון, שורה אחת במסך רחב -->
+            <nav id="main-tabs" aria-label="Sections" class="w-full lg:w-auto grid grid-cols-4 lg:flex items-stretch gap-1 bg-slate-800 p-1 rounded-xl">
+                <button type="button" data-tab="map" aria-pressed="true" class="main-tab-btn">
+                    <span aria-hidden="true">🗺️</span> <span id="nav-tab-map">המפה ואימון</span>
+                </button>
+                <button type="button" data-tab="vocab" aria-pressed="false" class="main-tab-btn">
+                    <span aria-hidden="true">🗣️</span> <span id="nav-tab-vocab">הולנדית וטבלאות</span>
+                </button>
+                <button type="button" data-tab="flashcards" aria-pressed="false" class="main-tab-btn">
+                    <span aria-hidden="true">🃏</span> <span id="nav-tab-fc">כרטיסיות</span>
+                </button>
+                <button type="button" data-tab="quiz" aria-pressed="false" class="main-tab-btn">
+                    <span aria-hidden="true">✍️</span> <span id="nav-tab-quiz">מבחן וכתיב</span>
+                </button>
+            </nav>
+        </div>
+    </header>
+
+    <!-- תוכן ראשי -->
+    <main id="main-content" tabindex="-1" class="max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 flex-grow">
+
+        <!-- ==========================================================
+             לשונית 1: מפה גיאוגרפית מדויקת (Leaflet) + אימון מפה יציב
+             ========================================================== -->
+        <section id="tab-panel-map" class="space-y-3">
+
+            <!-- סרגל עליון של המפה: בחירת מצב + כפתורי זום מהיר (ללא תזוזה) -->
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <!-- מצבי עבודה על המפה -->
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" id="btn-mode-explore" aria-pressed="true" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-teal-700 text-white shadow-sm transition">
+                        🔍 מצב למידה חופשי
+                    </button>
+                    <button type="button" id="btn-mode-find" aria-pressed="false" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+                        🎯 בחן אותי: "מצא על המפה"
+                    </button>
+                    <button type="button" id="btn-mode-name" aria-pressed="false" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+                        ❓ בחן אותי: "זהה את הסימון"
+                    </button>
+                </div>
+
+                <!-- Quick map views -->
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" id="btn-zoom-all" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition"></button>
+                    <button type="button" id="btn-zoom-1" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 transition"></button>
+                    <button type="button" id="btn-zoom-2" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition"></button>
+                </div>
+            </div>
+
+            <!-- פריסת עמודות קבועה: מפה מימין/מרכז (8 עמודות) + פאנל קבוע משמאל (4 עמודות) -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+
+                <!-- אזור המפה המדויקת (8 עמודות) -->
+                <div class="lg:col-span-8 bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden flex flex-col">
+
+                    <!-- סרגל סינון ושכבות מעל המפה -->
+                    <div class="bg-slate-800 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <label for="map-filter-select" id="lbl-filter-cat" class="font-bold text-teal-300">סינון קטגוריה:</label>
+                            <select id="map-filter-select" class="bg-slate-700 text-white border border-slate-600 rounded-lg px-2.5 py-1 text-xs font-bold focus:outline-none"><option value="all"></option></select>
+
+                            <select id="map-tile-select" aria-label="סגנון מפה" class="bg-slate-700 text-white border border-slate-600 rounded-lg px-2.5 py-1 text-xs font-medium focus:outline-none">
+                                <option value="vector_clean">מפה אילמת נקייה (ללא API - מובנית)</option>
+                                <option value="esri_gray">מפה אילמת גיאוגרפית (Esri Canvas)</option>
+                                <option value="esri_physical">מפה פיזית - הרים ונהרות (Esri)</option>
+                                <option value="osm">מפה עם שמות וגבולות (OpenStreetMap)</option>
+                            </select>
+                        </div>
+
+                        <div class="flex items-center gap-2">
+                            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none bg-slate-700/80 px-2.5 py-1 rounded-lg hover:bg-slate-700">
+                                <input type="checkbox" id="chk-show-labels" class="rounded text-teal-500 w-3.5 h-3.5">
+                                <span id="txt-show-labels">הצג תוויות הולנדית על המפה</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- מיכל המפה בגובה קבוע ויציב (ללא קפיצות!) -->
+                    <div id="map-stage" class="relative w-full h-[540px] sm:h-[600px] bg-[#cde6f5] overflow-hidden">
+
+                        <!-- כפתורי זום מותאמים אישית -->
+                        <div class="absolute top-4 left-4 z-[1000] flex flex-col shadow-md rounded-lg overflow-hidden border border-slate-300">
+                            <button type="button" id="custom-zoom-in" class="bg-white hover:bg-slate-100 text-slate-800 font-bold w-8 h-8 flex items-center justify-center text-xl border-b border-slate-200 leading-none pb-1" title="Zoom in" aria-label="Zoom in">+</button>
+                            <button type="button" id="custom-zoom-out" class="bg-white hover:bg-slate-100 text-slate-800 font-bold w-8 h-8 flex items-center justify-center text-2xl leading-none pb-1" title="Zoom out" aria-label="Zoom out">−</button>
+                        </div>
+
+                        <!-- מפת Leaflet הגיאוגרפית -->
+                        <div id="leaflet-map" class="w-full h-full z-10"></div>
+
+                        <!-- אם גבולות המפה המובנים לא נטענו: מסבירים, ונותנים לנסות שוב או לבחור מפה מקוונת. לא טוענים מפה חיצונית לבד. -->
+                        <div id="map-load-error" role="alert" class="hidden absolute inset-x-4 top-24 z-[1000] bg-white border border-rose-300 rounded-2xl shadow-lg p-4 text-sm text-slate-800 space-y-3">
+                            <p id="txt-map-error" class="font-semibold">The built-in map didn't load.</p>
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" id="btn-map-retry" class="bg-teal-700 hover:bg-teal-800 text-white font-bold px-4 py-2 rounded-xl text-xs">Try again</button>
+                                <button type="button" id="btn-map-online" class="bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold px-4 py-2 rounded-xl text-xs">Use online map</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- מקרא צבעים תחתון קבוע -->
+                    <div class="bg-slate-50 px-3 py-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div id="map-legend-items" class="flex flex-wrap items-center gap-2"></div>
+                        <span id="map-legend-hint" class="text-slate-500">ניתן לגרור את המפה ולהתקרב עם כפתורי ה-+/-</span>
+                    </div>
+                </div>
+
+                <!-- פאנל צדדי בגובה קבוע (4 עמודות) - אפס קפיצות! -->
+                <div class="lg:col-span-4 flex flex-col gap-3 h-[630px]">
+
+                    <!-- תיבה עליונה: כרטיס פרטים / חידון מפה (גובה קבוע 310px) -->
+                    <div class="bg-white rounded-2xl shadow-md border border-slate-200 p-4 h-[325px] flex flex-col justify-between shrink-0 overflow-hidden">
+
+                        <!-- תצוגת מצב למידה חופשי -->
+                        <div id="side-explore-view" class="h-full flex flex-col justify-between">
+                            <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+                                <span id="info-cat-badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-100 text-teal-800"></span>
+                                <span id="info-code-badge" class="w-8 h-8 rounded-lg bg-slate-800 text-white font-black text-sm flex items-center justify-center"></span>
+                            </div>
+
+                            <div class="my-auto text-center space-y-2 py-1">
+                                <div id="lbl-dutch-name" class="text-xs text-slate-500 font-semibold">שם בהולנדית (Nederlands):</div>
+                                <div id="info-nl-name" class="text-2xl sm:text-3xl font-black text-slate-900 tracking-wide truncate" dir="ltr"></div>
+
+                                <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+                                    <button type="button" id="btn-speak-selected" class="topo-speech inline-flex items-center gap-1.5 bg-teal-700 hover:bg-teal-800 text-white font-bold px-4 py-1.5 rounded-xl text-xs shadow-sm transition">
+                                        <span>🔊</span> <span id="txt-speak-btn">השמע בהולנדית</span>
+                                    </button>
+                                    <button type="button" id="btn-center-selected" class="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3 py-1.5 rounded-xl text-xs transition">
+                                        <span>🎯</span> <span id="txt-center-btn">מרכז במפה</span>
+                                    </button>
+                                    <button type="button" id="btn-toggle-hard" aria-pressed="false" class="inline-flex items-center gap-1 bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold px-3 py-1.5 rounded-xl text-xs transition">
+                                        <span id="icon-hard">⭐</span> <span id="txt-hard-btn">סמן לחזרה</span>
+                                    </button>
+                                </div>
+
+                                <div class="grid grid-cols-2 gap-2 pt-2">
+                                    <div class="bg-amber-50 border border-amber-200 rounded-xl p-2">
+                                        <div id="lbl-how-to-pron" class="text-[11px] text-amber-700 font-semibold">איך מבטאים?</div>
+                                        <div id="info-pron" class="text-sm font-extrabold text-amber-950 truncate"></div>
+                                    </div>
+                                    <div class="bg-teal-50 border border-teal-200 rounded-xl p-2">
+                                        <div id="lbl-in-local-lang" class="text-[11px] text-teal-700 font-semibold">בעברית:</div>
+                                        <div id="info-he-name" class="text-sm font-extrabold text-teal-950 truncate"></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div id="info-desc" class="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-100 h-14 overflow-y-auto leading-relaxed"></div>
+                        </div>
+
+                        <!-- תצוגת מצב בחן אותי על המפה (Find / Name) -->
+                        <div id="side-quiz-view" class="hidden h-full flex flex-col justify-between">
+                            <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+                                <span id="map-quiz-mode-title" class="text-xs font-extrabold text-amber-800 bg-amber-100 px-2.5 py-1 rounded-lg">🎯 מצא על המפה</span>
+                                <div class="text-xs font-bold bg-slate-100 px-2.5 py-1 rounded-lg text-slate-700">
+                                    <span id="lbl-map-score">ניקוד:</span> <span id="map-quiz-score" class="text-teal-700 font-black">0</span> / <span id="map-quiz-total">0</span>
+                                </div>
+                            </div>
+
+                            <!-- מצב ריק: אין פריטים בסינון הנוכחי (למשל "דורש חזרה" בלי כוכבים) -->
+                            <div id="map-quiz-empty" role="status" class="hidden my-auto bg-amber-50 border border-amber-200 text-amber-950 rounded-xl p-3 text-sm font-semibold leading-relaxed text-center"></div>
+
+                            <div id="map-quiz-body" class="my-auto text-center space-y-2">
+                                <div id="map-quiz-prompt-label" class="text-xs text-slate-500 font-semibold">לחץ על הסימון הנכון במפה עבור:</div>
+                                <div id="map-quiz-target-main" class="text-2xl font-black text-slate-900" dir="ltr"></div>
+                                <div id="map-quiz-target-sub" class="text-xs font-bold text-amber-800"></div>
+
+                                <div class="pt-1">
+                                    <button type="button" id="btn-map-quiz-speak" class="topo-speech inline-flex items-center gap-1 bg-teal-100 hover:bg-teal-200 text-teal-900 font-bold px-3 py-1 rounded-lg text-xs transition">
+                                        🔊 השמע הגייה בהולנדית
+                                    </button>
+                                </div>
+
+                                <!-- אפשרויות בחירה כשנמצאים במצב "זהה את הסימון" -->
+                                <div id="map-quiz-choices" class="hidden grid grid-cols-2 gap-1.5 pt-1"></div>
+                            </div>
+
+                            <!-- שורת משוב קבועה בתחתית הכרטיס -->
+                            <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                                <div id="map-quiz-feedback" role="status" aria-live="polite" class="text-xs font-bold text-slate-500 leading-snug">בחר נקודה במפה...</div>
+                                <button type="button" id="btn-map-quiz-next" class="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-lg shrink-0 transition">
+                                    הבא ⏭️
+                                </button>
+                            </div>
+                        </div>
+
+                    </div>
+
+                    <!-- Searchable list of map places -->
+                    <div class="bg-white rounded-2xl shadow-md border border-slate-200 flex flex-col flex-grow overflow-hidden">
+                        <div class="p-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50">
+                            <span id="lbl-sidebar-list-title" class="text-xs font-extrabold text-slate-700"></span>
+                            <input type="search" id="sidebar-quick-search" aria-label="סינון מהיר" placeholder="סינון מהיר..." class="bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs w-36 focus:outline-none focus:border-teal-500">
+                        </div>
+                        <div id="sidebar-items-list" class="overflow-y-auto p-2 space-y-1 flex-grow">
+                            <!-- מתמלא ב-JS -->
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+        </section>
+
+        <!-- ==========================================================
+             Dutch vocabulary and place tables
+             ========================================================== -->
+        <section id="tab-panel-vocab" class="hidden space-y-6">
+
+            <!-- בלוק משפטים והוראות מתוך דף המבחן המקורי -->
+            <div class="bg-gradient-to-l from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 sm:p-6 shadow-md">
+                <h2 id="vocab-sentences-heading" class="text-lg sm:text-xl font-extrabold text-teal-300 mb-3 flex items-center gap-2">
+                    <span>📌</span> משפטים והוראות מתוך דף המבחן (לחץ על הרמקול כדי לשמוע בהולנדית)
+                </h2>
+                <div id="vocab-sentences-grid" class="grid grid-cols-1 md:grid-cols-3 gap-3"></div>
+            </div>
+
+            <!-- מילון מונחי הבסיס של הקטגוריות -->
+            <div class="bg-white rounded-3xl shadow-sm p-5 border border-slate-200">
+                <h3 id="vocab-dict-heading" class="text-lg font-extrabold text-slate-800 mb-3">🗣️ מילון מונחי המפה בהולנדית (Woordenlijst)</h3>
+                <div id="vocab-cards-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+            </div>
+
+            <!-- Place tables -->
+            <div class="bg-white rounded-3xl shadow-sm p-5 border border-slate-200 space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <h3 id="vocab-tables-heading" class="text-lg font-extrabold text-slate-800"></h3>
+                    <input type="search" id="full-table-search" aria-label="חיפוש" placeholder="חפש שם בהולנדית, עברית או קוד..." class="w-full sm:w-72 bg-slate-100 border border-slate-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm focus:outline-none focus:border-teal-600">
+                </div>
+                <div id="full-tables-container" class="space-y-6"></div>
+            </div>
+        </section>
+
+        <!-- ==========================================================
+             לשונית 3: כרטיסיות זיכרון מתהפכות (Flashcards) ללא קפיצות
+             ========================================================== -->
+        <section id="tab-panel-flashcards" class="hidden max-w-2xl mx-auto py-2">
+            <div class="bg-white rounded-3xl shadow-md border border-slate-200 p-6 text-center space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <h2 id="fc-main-heading" class="text-xl font-extrabold text-slate-800">🃏 כרטיסיות זיכרון (Flashcards)</h2>
+                    <div class="flex items-center gap-2">
+                        <select id="fc-cat-select" aria-label="סינון קטגוריה" class="bg-slate-100 border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-700"><option value="all"></option></select>
+                        <button type="button" id="btn-fc-shuffle" class="bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold px-3 py-1.5 rounded-xl text-xs transition">
+                            🔀 ערבב
+                        </button>
+                    </div>
+                </div>
+
+                <!-- כרטיסייה בגובה נעול של 280px למניעת כל קפיצה -->
+                <div id="fc-empty" role="status" class="hidden bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl p-4 text-sm font-semibold leading-relaxed text-center"></div>
+
+                <div id="fc-card-wrap" class="perspective-1000 w-full h-[360px]">
+                    <div id="fc-card-inner" class="w-full h-full relative transform-style-3d cursor-pointer rounded-3xl shadow-lg">
+                        <!-- צד קדמי -->
+                        <div id="fc-face-front" class="backface-hidden absolute inset-0 bg-gradient-to-br from-teal-600 to-cyan-800 text-white rounded-3xl p-5 flex flex-col justify-between border-2 border-teal-400">
+                            <div class="flex justify-between items-center text-xs font-bold text-teal-100">
+                                <span id="fc-front-cat">מדינה</span>
+                                <span id="fc-counter"></span>
+                            </div>
+                            <div class="my-auto space-y-2">
+                                <div id="fc-front-prompt" class="text-sm font-bold text-white">איזה מקום מסומן בנקודה?</div>
+                                <!-- Only the location is shown: no letter, number or name (like the school test) -->
+                                <div id="fc-front-map" class="mx-auto w-[220px] rounded-xl overflow-hidden border-2 border-white/70 bg-white"></div>
+                            </div>
+                            <div id="fc-front-hint" class="text-xs text-teal-200">👆 לחץ על הכרטיסייה כדי להפוך ולשמוע בהולנדית</div>
+                        </div>
+
+                        <!-- צד אחורי -->
+                        <div id="fc-face-back" inert class="backface-hidden rotate-y-180 absolute inset-0 bg-slate-900 text-white rounded-3xl p-6 flex flex-col justify-between border-2 border-amber-400">
+                            <div class="flex justify-between items-center text-xs font-bold text-slate-400">
+                                <span id="fc-back-label">השם בהולנדית (Nederlands)</span>
+                                <button type="button" id="btn-fc-speak" class="topo-speech bg-teal-500 hover:bg-teal-400 text-slate-950 px-3 py-1 rounded-lg text-xs font-bold">
+                                    🔊 השמע שוב
+                                </button>
+                            </div>
+                            <div class="my-auto space-y-2">
+                                <div id="fc-back-nl" class="text-3xl sm:text-4xl font-black text-amber-300" dir="ltr"></div>
+                                <div id="fc-back-local" class="text-lg font-extrabold text-white"></div>
+                                <div id="fc-back-pron" class="text-base font-bold text-teal-300"></div>
+                                <div id="fc-back-tip" class="text-xs text-slate-300 max-w-md mx-auto pt-1"></div>
+                            </div>
+                            <div id="fc-back-hint" class="text-xs text-slate-400">לחץ להיפוך חזרה</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- כפתורי ניווט בכרטיסיות -->
+                <div id="fc-nav" class="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    <button type="button" id="btn-fc-prev" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold px-4 py-2.5 rounded-xl text-sm transition">
+                        ➡️ הקודם
+                    </button>
+                    <button type="button" id="btn-fc-flip" aria-pressed="false" class="bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-sm transition">
+                        🔄 הפוך
+                    </button>
+                    <button type="button" id="btn-fc-next" class="bg-teal-700 hover:bg-teal-800 text-white font-bold px-5 py-2.5 rounded-xl text-sm shadow transition">
+                        הבא ⬅️
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==========================================================
+             לשונית 4: מבחן אמריקאי + תרגול כתיב בהולנדית (ללא קפיצות)
+             ========================================================== -->
+        <section id="tab-panel-quiz" class="hidden max-w-2xl mx-auto py-2">
+            <div class="bg-white rounded-3xl shadow-md border border-slate-200 p-6 space-y-4">
+
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" id="btn-qmode-mc" aria-pressed="true" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-teal-700 text-white">
+                            🔘 שאלות אמריקאיות
+                        </button>
+                        <button type="button" id="btn-qmode-spell" aria-pressed="false" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-200">
+                            ✍️ כתיב בהולנדית
+                        </button>
+                    </div>
+
+                    <div class="flex items-center gap-2">
+                        <select id="quiz-cat-filter" aria-label="סינון קטגוריה" class="bg-slate-100 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-700"><option value="all"></option></select>
+                        <div class="bg-teal-50 border border-teal-200 px-3 py-1 rounded-xl text-xs font-extrabold text-teal-900">
+                            <span id="lbl-wq-score">ניקוד:</span> <span id="written-quiz-score">0 / 0</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="wq-empty" role="status" class="hidden bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl p-4 text-sm font-semibold leading-relaxed text-center"></div>
+
+                <!-- תיבת השאלה בגובה קבוע -->
+                <div id="wq-question-box" class="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-center space-y-2 min-h-[135px] flex flex-col justify-center">
+                    <div id="wq-badge" class="text-xs font-bold text-indigo-700">קטגוריה • סימון</div>
+                    <!-- Only the location is shown: no letter, number or name (like the school test) -->
+                    <div id="wq-map" class="mx-auto w-[220px] rounded-xl overflow-hidden border-2 border-slate-300 bg-white"></div>
+                    <h3 id="wq-title" class="text-lg sm:text-xl font-black text-slate-900">מה השם בהולנדית של המקום המסומן במפה?</h3>
+                    <div id="wq-subtitle" class="text-xs text-slate-500"></div>
+                    <div class="pt-1">
+                        <button type="button" id="btn-wq-speak" class="topo-speech inline-flex items-center gap-1 bg-teal-100 hover:bg-teal-200 text-teal-900 font-bold px-3 py-1 rounded-lg text-xs">
+                            🔊 רמז קולי בהולנדית
+                        </button>
+                    </div>
+                </div>
+
+                <!-- אזור תשובות אמריקאיות -->
+                <div id="wq-mc-area" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-h-[140px]"></div>
+
+                <!-- אזור כתיב בהולנדית + מקשים מיוחדים -->
+                <div id="wq-spell-area" class="hidden space-y-3 min-h-[140px]">
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input type="text" id="wq-spell-input" dir="ltr" lang="nl" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="הקלד כאן את השם בהולנדית" placeholder="הקלד כאן את השם בהולנדית..."
+                               class="flex-grow bg-white border-2 border-slate-300 rounded-xl px-4 py-2.5 text-base font-bold text-center focus:outline-none focus:border-teal-600">
+                        <button type="button" id="btn-wq-check-spell" class="bg-teal-700 hover:bg-teal-800 text-white font-bold px-5 py-2.5 rounded-xl text-sm shadow">
+                            בדוק תשובה ✔️
+                        </button>
+                    </div>
+                    <!-- כפתורי עזר לאותיות מיוחדות בהולנדית -->
+                    <div class="flex flex-wrap items-center justify-center gap-1.5 text-xs" dir="ltr">
+                        <span id="lbl-special-chars" class="text-slate-500 me-1">אותיות מיוחדות:</span>
+                        <button type="button" onclick="insertSpecialChar('ë')" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold px-2.5 py-1 rounded-lg">ë</button>
+                        <button type="button" onclick="insertSpecialChar('ü')" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold px-2.5 py-1 rounded-lg">ü</button>
+                        <button type="button" onclick="insertSpecialChar('ô')" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold px-2.5 py-1 rounded-lg">ô</button>
+                        <button type="button" onclick="insertSpecialChar('-')" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold px-2.5 py-1 rounded-lg">-</button>
+                    </div>
+                </div>
+
+                <!-- משוב וכפתור מעבר לשאלה הבאה -->
+                <div class="flex items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                    <div id="wq-feedback-box" role="status" aria-live="polite" class="text-xs sm:text-sm font-bold text-slate-500">בחר או הקלד את התשובה בהולנדית...</div>
+                    <button type="button" id="btn-wq-next" class="bg-slate-800 hover:bg-slate-900 text-white font-bold px-5 py-2 rounded-xl text-xs sm:text-sm shrink-0 transition">
+                        שאלה הבאה ⏭️
+                    </button>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- ==========================================================
+         JavaScript: נתונים מדויקים, מפת Leaflet, ריבוי שפות (HE/RU/EN/NL) ואינטראקציה יציבה
+         ========================================================== -->
+    <script>
+        // אחסון בטוח: דפדפנים פרטיים/מוטמעים עלולים לחסום localStorage ולזרוק שגיאה שעוצרת את כל הסקריפט
+        const safeStorage = {
+            get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
+            set(key, value) { try { localStorage.setItem(key, value); } catch (e) {} },
+            getJSON(key, fallback) { try { const v = JSON.parse(localStorage.getItem(key)); return v == null ? fallback : v; } catch (e) { return fallback; } }
+        };
+        const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        // שפת הממשק הנוכחית ('he' | 'ru' | 'en' | 'nl') - נבחרה כבר ב-<head> (קישור ?lang=, בחירה שמורה, שפת הדפדפן)
+        let currentLang = window.__TOPO_START_LANG || 'he';
+
+        // מילון תרגومي ממשק מלא ל-4 השפות
+        const region = window.TOPO_REGION;
+        const { topoData, itemI18n, worksheetSentences, coreVocabData } = region;
+        const uiTranslations = {
+            he: {
+                dir: 'rtl',
+                navMap: 'המפה ואימון',
+                navVocab: 'הולנדית וטבלאות',
+                navFc: 'כרטיסיות',
+                navQuiz: 'מבחן וכתיב',
+                modeExplore: '🔍 מצב למידה חופשי',
+                modeFind: '🎯 בחן אותי: "מצא על המפה"',
+                modeName: '❓ בחן אותי: "מה יש בנקודה?"',
+                backHub: 'כל ההרפתקאות',
+                backHubAria: 'חזרה לכל ההרפתקאות',
+                skipLink: 'דלג לתוכן',
+                langGroup: 'שפה',
+                sectionsNav: 'חלקי הלומדה',
+                mapStyle: 'סגנון מפה',
+                zoomIn: 'התקרבות',
+                zoomOut: 'התרחקות',
+                fcFlip: '🔄 הפוך',
+                specialChars: 'אותיות מיוחדות:',
+                searchLabel: 'חיפוש',
+                pinAria: 'סימון',
+                emptyHard: "עדיין לא סימנתם מקומות ב-⭐ ״דורש חזרה״. סמנו מקומות במצב הלמידה החופשי, או בחרו קטגוריה אחרת.",
+                noResults: "לא נמצאו מקומות.",
+                mapError: "המפה המובנית לא נטענה. אפשר לנסות שוב, או להשתמש במפה מקוונת של Esri.",
+                mapRetry: "נסו שוב",
+                mapOnline: "מפה מקוונת (Esri)",
+                hardStar: 'דורש חזרה',
+                spellPrefixOk: 'כתבת נכון:',
+                spellPrefixWrong: 'הכתיב הנכון הוא:',
+                filterCatLabel: 'סינון קטגוריה:',
+                filterPlus: 'בונוס - Plus TOPO',
+                filterHard: '⭐ דורש חזרה (מסומן)',
+                btnMarkHard: 'סמן לחזרה',
+                btnUnmarkHard: 'הוסר מחזרה (✅)',
+                tileVector: 'מפה אילמת נקייה (מובנית, ללא שירות חיצוני)',
+                tileGray: 'מפה אילמת גיאוגרפית (Esri Canvas)',
+                tilePhysical: 'מפה פיזית - הרים ונהרות (Esri)',
+                tileOsm: 'מפה עם שמות וגבולות (OpenStreetMap)',
+                showLabels: 'הצג תוויות הולנדית על המפה',
+                legHint: 'ניתן לגרור את המפה ולהתקרב עם כפתורי ה-+/-',
+                lblDutchName: 'שם בהולנדית (Nederlands):',
+                btnSpeak: 'השמע בהולנדית',
+                btnCenter: 'מרכז במפה',
+                lblPron: 'איך מבטאים?',
+                lblLocalLang: 'בעברית:',
+                lblScore: 'ניקוד:',
+                btnSpeakQuiz: '🔊 השמע הגייה בהולנדית',
+                btnNext: 'הבא ⏭️',
+                quickSearchPlaceholder: 'סינון מהיר...',
+                findPrompt: 'לחץ על הנקודה הנכונה במפה עבור:',
+                findWait: 'לחץ על הנקודה המתאימה במפה...',
+                namePrompt: 'מה השם בהולנדית של הנקודה הכתומה במפה?',
+                nameWait: 'בחר את התשובה הנכונה מתוך 4 האפשרויות...',
+                correctMsg: '✅ מעולה!',
+                wrongPinMsg: '❌ לחצת על',
+                searchForMsg: 'חפש את',
+                wrongChoiceMsg: '❌ לא, זה',
+                tryAgainMsg: 'נסה שוב!',
+                dictHeading: '🗣️ מילון מונחי המפה בהולנדית (Woordenlijst)',
+                tableSearchPlaceholder: 'חפש שם בהולנדית, תרגום או קוד...',
+                thCode: 'סימון',
+                thDutch: 'הולנדית (Nederlands)',
+                thLocal: 'תרגום (עברית)',
+                thPron: 'הגייה',
+                thDesc: 'הסבר ומיקום',
+                thActions: 'פעולות',
+                fcHeading: '🃏 כרטיסיות זיכרון (Flashcards)',
+                fcShuffle: '🔀 ערבב',
+                fcFrontPrompt: 'איזה מקום מסומן בנקודה?',
+                fcFrontHint: '👆 לחץ על הכרטיסייה כדי להפוך ולשמוע בהולנדית',
+                fcBackLabel: 'השם בהולנדית (Nederlands)',
+                fcSpeakAgain: '🔊 השמע שוב',
+                fcBackHint: 'לחץ להיפוך חזרה',
+                fcPrev: '➡️ הקודם',
+                fcNext: 'הבא ⬅️',
+                qmodeMc: '🔘 שאלות אמריקאיות',
+                qmodeSpell: '✍️ כתיב בהולנדית',
+                wqSpeakHint: '🔊 רמז קולי בהולנדית',
+                wqSpellPlaceholder: 'הקלד כאן את השם בהולנדית...',
+                wqCheckBtn: 'בדוק תשובה ✔️',
+                wqWaitFeedback: 'בחר או הקלד את התשובה בהולנדית...',
+                wqNextBtn: 'שאלה הבאה ⏭️',
+                wqMcQuestion: 'מה השם בהולנדית של המקום המסומן במפה?',
+                wqSpellQuestion: 'כתוב בהולנדית את שם המקום המסומן במפה:',
+                dotAria: 'נקודה',
+                miniMapError: 'המפה הקטנה לא נטענה.'
+            },
+            ru: {
+                dir: 'ltr',
+                navMap: 'Карта и тренировка',
+                navVocab: 'Словарь и таблицы',
+                navFc: 'Карточки',
+                navQuiz: 'Тест и правописание',
+                modeExplore: '🔍 Свободное изучение',
+                modeFind: '🎯 Тест: «Найди на карте»',
+                modeName: '❓ Тест: «Что в этой точке?»',
+                backHub: 'Все приключения',
+                backHubAria: 'Назад ко всем приключениям',
+                skipLink: 'Перейти к содержанию',
+                langGroup: 'Язык',
+                sectionsNav: 'Разделы',
+                mapStyle: 'Стиль карты',
+                zoomIn: 'Приблизить',
+                zoomOut: 'Отдалить',
+                fcFlip: '🔄 Перевернуть',
+                specialChars: 'Особые буквы:',
+                searchLabel: 'Поиск',
+                pinAria: 'метка',
+                emptyHard: "Пока нет мест, отмеченных ⭐ для повторения. Отметьте места в режиме свободного изучения или выберите другую категорию.",
+                noResults: "Ничего не найдено.",
+                mapError: "Встроенная карта не загрузилась. Попробуйте ещё раз или используйте онлайн-карту Esri.",
+                mapRetry: "Повторить",
+                mapOnline: "Онлайн-карта (Esri)",
+                hardStar: 'Требует повторения',
+                spellPrefixOk: 'Верно:',
+                spellPrefixWrong: 'Правильно:',
+                filterCatLabel: 'Категория:',
+                filterPlus: 'Бонус - Plus TOPO',
+                filterHard: '⭐ Требует повторения',
+                btnMarkHard: 'Надо повторить',
+                btnUnmarkHard: 'Снять отметку (✅)',
+                tileVector: 'Контурная учебная карта (встроенная)',
+                tileGray: 'Контурная карта (Esri Canvas)',
+                tilePhysical: 'Физическая карта (Esri)',
+                tileOsm: 'Подробная карта (OpenStreetMap)',
+                showLabels: 'Показать названия на карте (NL)',
+                legHint: 'Перемещайте карту мышью и используйте кнопки +/-',
+                lblDutchName: 'По-нидерландски (Nederlands):',
+                btnSpeak: 'Озвучить (NL)',
+                btnCenter: 'На карте',
+                lblPron: 'Произношение:',
+                lblLocalLang: 'По-русски:',
+                lblScore: 'Счет:',
+                btnSpeakQuiz: '🔊 Прослушать произношение (NL)',
+                btnNext: 'Далее ⏭️',
+                quickSearchPlaceholder: 'Быстрый поиск...',
+                findPrompt: 'Нажмите на нужную точку на карте:',
+                findWait: 'Нажмите на нужную точку на карте...',
+                namePrompt: 'Как по-нидерландски называется оранжевая точка на карте?',
+                nameWait: 'Выберите правильный ответ из 4 вариантов...',
+                correctMsg: '✅ Отлично!',
+                wrongPinMsg: '❌ Вы нажали на',
+                searchForMsg: 'Найдите',
+                wrongChoiceMsg: '❌ Нет, это',
+                tryAgainMsg: 'Попробуйте еще раз!',
+                dictHeading: '🗣️ Словарь географических терминов (Woordenlijst)',
+                tableSearchPlaceholder: 'Поиск по названию или коду...',
+                thCode: 'Код',
+                thDutch: 'Нидерландский (NL)',
+                thLocal: 'По-русски',
+                thPron: 'Произношение',
+                thDesc: 'Описание и расположение',
+                thActions: 'Действия',
+                fcHeading: '🃏 Карточки для запоминания (Flashcards)',
+                fcShuffle: '🔀 Перемешать',
+                fcFrontPrompt: 'Какое место отмечено точкой?',
+                fcFrontHint: '👆 Нажмите на карточку, чтобы перевернуть и услышать по-нидерландски',
+                fcBackLabel: 'Название по-нидерландски (Nederlands)',
+                fcSpeakAgain: '🔊 Повторить',
+                fcBackHint: 'Нажмите, чтобы перевернуть обратно',
+                fcPrev: '⬅️ Назад',
+                fcNext: 'Вперед ➡️',
+                qmodeMc: '🔘 Выбор ответа',
+                qmodeSpell: '✍️ Правописание (NL)',
+                wqSpeakHint: '🔊 Голосовая подсказка (NL)',
+                wqSpellPlaceholder: 'Введите название по-нидерландски...',
+                wqCheckBtn: 'Проверить ✔️',
+                wqWaitFeedback: 'Выберите или введите ответ по-нидерландски...',
+                wqNextBtn: 'Следующий вопрос ⏭️',
+                wqMcQuestion: 'Как по-нидерландски называется место, отмеченное на карте?',
+                wqSpellQuestion: 'Напишите по-нидерландски название места, отмеченного на карте:',
+                dotAria: 'точка',
+                miniMapError: 'Мини-карта не загрузилась.'
+            },
+            en: {
+                dir: 'ltr',
+                navMap: 'Map & Practice',
+                navVocab: 'Dutch & Tables',
+                navFc: 'Flashcards',
+                navQuiz: 'Quiz & Spelling',
+                modeExplore: '🔍 Free Explore Mode',
+                modeFind: '🎯 Quiz: "Find on Map"',
+                modeName: '❓ Quiz: "Name the Dot"',
+                backHub: 'All adventures',
+                backHubAria: 'Back to all adventures',
+                skipLink: 'Skip to content',
+                langGroup: 'Language',
+                sectionsNav: 'Sections',
+                mapStyle: 'Map style',
+                zoomIn: 'Zoom in',
+                zoomOut: 'Zoom out',
+                fcFlip: '🔄 Flip',
+                specialChars: 'Special letters:',
+                searchLabel: 'Search',
+                pinAria: 'symbol',
+                emptyHard: "No places are starred for review yet. Star places with ⭐ in Free Explore mode, or pick another category.",
+                noResults: "No places found.",
+                mapError: "The built-in map didn't load. Try again, or use an online map from Esri.",
+                mapRetry: "Try again",
+                mapOnline: "Use online map (Esri)",
+                hardStar: 'Needs review',
+                spellPrefixOk: 'Correct spelling:',
+                spellPrefixWrong: 'The correct spelling is:',
+                filterCatLabel: 'Filter Category:',
+                filterPlus: 'Bonus - Plus TOPO',
+                filterHard: '⭐ Needs Review (Starred)',
+                btnMarkHard: 'Mark as Hard',
+                btnUnmarkHard: 'Unmark Hard (✅)',
+                tileVector: 'Clean Blank Atlas Map (built-in)',
+                tileGray: 'Blank Geographic Map (Esri Canvas)',
+                tilePhysical: 'Physical Map - Mountains & Rivers',
+                tileOsm: 'Detailed Map with Names (OpenStreetMap)',
+                showLabels: 'Show Dutch labels on map',
+                legHint: 'Drag the map and zoom using the +/- buttons',
+                lblDutchName: 'Dutch Name (Nederlands):',
+                btnSpeak: 'Listen in Dutch',
+                btnCenter: 'Center Map',
+                lblPron: 'Pronunciation:',
+                lblLocalLang: 'In English:',
+                lblScore: 'Score:',
+                btnSpeakQuiz: '🔊 Listen to Dutch Pronunciation',
+                btnNext: 'Next ⏭️',
+                quickSearchPlaceholder: 'Quick filter...',
+                findPrompt: 'Click the correct dot on the map for:',
+                findWait: 'Click the matching dot on the map...',
+                namePrompt: 'What is the Dutch name of the orange dot on the map?',
+                nameWait: 'Choose the correct answer from the 4 options...',
+                correctMsg: '✅ Awesome!',
+                wrongPinMsg: '❌ You clicked',
+                searchForMsg: 'Look for',
+                wrongChoiceMsg: '❌ No, that is',
+                tryAgainMsg: 'Try again!',
+                dictHeading: '🗣️ Essential Dutch Geography Terms (Woordenlijst)',
+                tableSearchPlaceholder: 'Search Dutch name, translation or code...',
+                thCode: 'Code',
+                thDutch: 'Dutch (Nederlands)',
+                thLocal: 'English',
+                thPron: 'Pronunciation',
+                thDesc: 'Description & Location',
+                thActions: 'Actions',
+                fcHeading: '🃏 Study Flashcards',
+                fcShuffle: '🔀 Shuffle',
+                fcFrontPrompt: 'Which place is marked with the dot?',
+                fcFrontHint: '👆 Click the card to flip and hear in Dutch',
+                fcBackLabel: 'Dutch Name (Nederlands)',
+                fcSpeakAgain: '🔊 Listen Again',
+                fcBackHint: 'Click to flip back',
+                fcPrev: '⬅️ Previous',
+                fcNext: 'Next ➡️',
+                qmodeMc: '🔘 Multiple Choice',
+                qmodeSpell: '✍️ Dutch Spelling',
+                wqSpeakHint: '🔊 Audio Hint (Dutch)',
+                wqSpellPlaceholder: 'Type the Dutch name here...',
+                wqCheckBtn: 'Check Answer ✔️',
+                wqWaitFeedback: 'Select or type the answer in Dutch...',
+                wqNextBtn: 'Next Question ⏭️',
+                wqMcQuestion: 'What is the Dutch name of the place marked on the map?',
+                wqSpellQuestion: 'Type the Dutch name of the place marked on the map:',
+                dotAria: 'dot',
+                miniMapError: "The small map didn't load."
+            },
+            nl: {
+                dir: 'ltr',
+                navMap: 'Kaart & Oefenen',
+                navVocab: 'Woordenlijst & Overzicht',
+                navFc: 'Flitskaarten',
+                navQuiz: 'Toets & Spelling',
+                modeExplore: '🔍 Vrij verkennen',
+                modeFind: '🎯 Oefen: "Zoek op de kaart"',
+                modeName: '❓ Oefen: "Welke naam hoort hier?"',
+                backHub: 'Alle avonturen',
+                backHubAria: 'Terug naar alle avonturen',
+                skipLink: 'Naar de inhoud',
+                langGroup: 'Taal',
+                sectionsNav: 'Onderdelen',
+                mapStyle: 'Kaartstijl',
+                zoomIn: 'Inzoomen',
+                zoomOut: 'Uitzoomen',
+                fcFlip: '🔄 Omdraaien',
+                specialChars: 'Speciale letters:',
+                searchLabel: 'Zoeken',
+                pinAria: 'symbool',
+                emptyHard: "Je hebt nog geen plaatsen gemarkeerd met ⭐ om te oefenen. Markeer plaatsen in Vrij verkennen, of kies een andere categorie.",
+                noResults: "Geen plaatsen gevonden.",
+                mapError: "De ingebouwde kaart is niet geladen. Probeer het opnieuw, of gebruik een online kaart van Esri.",
+                mapRetry: "Opnieuw proberen",
+                mapOnline: "Online kaart (Esri)",
+                hardStar: 'Nog oefenen',
+                spellPrefixOk: 'Goed gespeld:',
+                spellPrefixWrong: 'De juiste spelling is:',
+                filterCatLabel: 'Categorie:',
+                filterPlus: 'Plus TOPO',
+                filterHard: '⭐ Nog oefenen (Gemarkeerd)',
+                btnMarkHard: 'Nog oefenen',
+                btnUnmarkHard: 'Genoeg geoefend (✅)',
+                tileVector: 'Blinde atlaskaart (ingebouwd)',
+                tileGray: 'Blinde kaart (Esri Canvas)',
+                tilePhysical: 'Fysieke kaart - bergen & rivieren',
+                tileOsm: 'Kaart met namen (OpenStreetMap)',
+                showLabels: 'Toon namen op de kaart',
+                legHint: 'Sleep de kaart en zoom in met de +/- knoppen',
+                lblDutchName: 'Naam op de toets (Nederlands):',
+                btnSpeak: 'Luister uitspraak',
+                btnCenter: 'Toon op kaart',
+                lblPron: 'Uitspraak / Lettergrepen:',
+                lblLocalLang: 'Categorie & Code:',
+                lblScore: 'Score:',
+                btnSpeakQuiz: '🔊 Luister naar de uitspraak',
+                btnNext: 'Volgende ⏭️',
+                quickSearchPlaceholder: 'Snel zoeken...',
+                findPrompt: 'Klik op de juiste stip op de kaart voor:',
+                findWait: 'Klik op de juiste stip op de kaart...',
+                namePrompt: 'Welke naam hoort bij de oranje stip op de kaart?',
+                nameWait: 'Kies het juiste antwoord uit de 4 opties...',
+                correctMsg: '✅ Goed gedaan!',
+                wrongPinMsg: '❌ Je klikte op',
+                searchForMsg: 'Zoek naar',
+                wrongChoiceMsg: '❌ Nee, dat is',
+                tryAgainMsg: 'Probeer het nog eens!',
+                dictHeading: '🗣️ Belangrijke begrippen voor de toets (Woordenlijst)',
+                tableSearchPlaceholder: 'Zoek op naam of code...',
+                thCode: 'Code',
+                thDutch: 'Naam (Nederlands)',
+                thLocal: 'Soort / Categorie',
+                thPron: 'Lettergrepen',
+                thDesc: 'Uitleg en ligging op de kaart',
+                thActions: 'Acties',
+                fcHeading: '🃏 Flitskaarten (Flashcards)',
+                fcShuffle: '🔀 Schudden',
+                fcFrontPrompt: 'Welke plaats hoort bij de stip?',
+                fcFrontHint: '👆 Tik of klik om het antwoord te zien en te horen',
+                fcBackLabel: 'Naam op de kaart (Nederlands)',
+                fcSpeakAgain: '🔊 Luister opnieuw',
+                fcBackHint: 'Klik om terug te draaien',
+                fcPrev: '⬅️ Vorige',
+                fcNext: 'Volgende ➡️',
+                qmodeMc: '🔘 Meerkeuzevragen',
+                qmodeSpell: '✍️ Schrijf de naam (Spelling)',
+                wqSpeakHint: '🔊 Luisterhint',
+                wqSpellPlaceholder: 'Typ hier de naam met een hoofdletter...',
+                wqCheckBtn: 'Controleer ✔️',
+                wqWaitFeedback: 'Kies of typ het juiste antwoord...',
+                wqNextBtn: 'Volgende vraag ⏭️',
+                wqMcQuestion: 'Welke naam hoort bij de stip op de kaart?',
+                wqSpellQuestion: 'Schrijf de naam van de plaats bij de stip:',
+                dotAria: 'stip',
+                miniMapError: 'Het kaartje is niet geladen.'
+            }
+        };
+
+        // תרגום שמות הקטגוריות ל-4 השפות
+        for (const [lang, translations] of Object.entries(region.translations || {})) {
+            Object.assign(uiTranslations[lang], translations);
+        }
+
+        const catTranslations = {
+            Landen: { he: 'מדינה', ru: 'Страна', en: 'Country', nl: 'Land' },
+            Hoofdsteden: { he: 'עיר בירה', ru: 'Столица', en: 'Capital City', nl: 'Hoofdstad' },
+            Steden: { he: 'עיר', ru: 'Город', en: 'City', nl: 'Stad' },
+            Wateren: { he: 'גוף מים / נהר', ru: 'Водный объект', en: 'Water / River', nl: 'Water / Rivier' },
+            Gebieden: { he: 'אזור / חבל', ru: 'Регион / область', en: 'Region', nl: 'Gebied' },
+            Gebergten: { he: 'רכס הרים', ru: 'Горный хребет', en: 'Mountain Range', nl: 'Gebergte' },
+            'Plus TOPO': { he: 'Plus TOPO', ru: 'Plus TOPO (Бонус)', en: 'Plus TOPO (Bonus)', nl: 'Plus TOPO' }
+        };
+
+        // משפטים מתוך דף המבחן ב-4 שפות
+        // פונקציות עזר לשליפת טקסט מתורגם עבור כל פריט במפה לפי השפה הפעילה
+        function getItemLocalName(item) {
+            if (currentLang === 'he') return item.he;
+            const tr = itemI18n[item.id] && itemI18n[item.id][currentLang];
+            return tr ? tr.name : item.he;
+        }
+        function getItemPron(item) {
+            if (currentLang === 'he') return item.pron;
+            const tr = itemI18n[item.id] && itemI18n[item.id][currentLang];
+            return tr ? tr.pron : item.pron;
+        }
+        function getItemDesc(item) {
+            if (currentLang === 'he') return item.desc;
+            const tr = itemI18n[item.id] && itemI18n[item.id][currentLang];
+            return tr ? tr.desc : item.desc;
+        }
+        function getItemCatLocal(item) {
+            const c = catTranslations[item.cat];
+            return c ? (c[currentLang] || item.catHe) : item.catHe;
+        }
+
+        const categories = [
+            ['Landen', 'Landen', 'rounded-sm bg-amber-700'],
+            ['Hoofdsteden', 'Hoofdsteden', 'rounded-full bg-rose-600'],
+            ['Steden', 'Steden', 'rounded-full bg-purple-600'],
+            ['Wateren', 'Wateren', 'rounded-full bg-sky-700'],
+            ['Gebieden', 'Gebieden', 'rounded-sm bg-emerald-700'],
+            ['Gebergten', 'Gebergten', 'rounded-sm bg-amber-900'],
+            ['Plus TOPO', 'Plus', 'rounded-sm bg-indigo-600']
+        ].filter(([category]) => topoData.some(item => item.cat === category));
+
+        function renderCategoryFilter(id, t) {
+            const select = document.getElementById(id);
+            const current = select.value;
+            const options = [['all', t.filterAll], ['hard', t.filterHard]];
+            if (t.filterCore) options.push(['core', t.filterCore]);
+            options.push(...categories.map(([category, key]) => [category, t['filter' + key]]));
+            select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+            select.value = current || 'all';
+        }
+
+        function itemsInCategory(filter) {
+            if (filter === 'all') return [...topoData];
+            if (filter === 'hard') return topoData.filter(item => hardItems.includes(item.id));
+            if (filter === 'core') return topoData.filter(item => item.cat !== 'Plus TOPO');
+            return topoData.filter(item => item.cat === filter);
+        }
+
+        // בחירת שפה מפורשת (לחיצה על כפתור שפה): נשמרת לביקור הבא, ואז מוחלת
+        function setAppLanguage(lang) {
+            if (!uiTranslations[lang]) return;
+            safeStorage.set('topo_app_lang', lang);
+            applyLanguage(lang);
+        }
+
+        // החלת שפה על הממשק בלבד, בלי לשמור. משמש בטעינה: קישור ?lang= מהמרכז לא דורס בחירה שמורה.
+        function applyLanguage(lang) {
+            if (!uiTranslations[lang]) return;
+            currentLang = lang;
+
+            const t = uiTranslations[lang];
+            document.title = t.pageTitle;
+            document.documentElement.lang = lang;
+            document.documentElement.dir = t.dir;
+
+            // הדגשת כפתור השפה הפעיל
+            ['he', 'ru', 'en', 'nl'].forEach(l => {
+                const btn = document.getElementById('lang-btn-' + l);
+                if (btn) btn.setAttribute('aria-pressed', String(l === lang));
+            });
+
+            // קישור חזרה למרכז ההרפתקאות + נגישות
+            document.getElementById('txt-back-hub').textContent = t.backHub;
+            document.getElementById('back-to-hub').setAttribute('aria-label', t.backHubAria);
+            document.getElementById('skip-link').textContent = t.skipLink;
+            document.getElementById('lang-group').setAttribute('aria-label', t.langGroup);
+            document.getElementById('main-tabs').setAttribute('aria-label', t.sectionsNav);
+            document.getElementById('map-tile-select').setAttribute('aria-label', t.mapStyle);
+            document.getElementById('custom-zoom-in').setAttribute('aria-label', t.zoomIn);
+            document.getElementById('custom-zoom-in').title = t.zoomIn;
+            document.getElementById('custom-zoom-out').setAttribute('aria-label', t.zoomOut);
+            document.getElementById('custom-zoom-out').title = t.zoomOut;
+            document.getElementById('btn-fc-flip').textContent = t.fcFlip;
+            document.getElementById('lbl-special-chars').textContent = t.specialChars;
+            document.getElementById('txt-map-error').textContent = t.mapError;
+            document.getElementById('btn-map-retry').textContent = t.mapRetry;
+            document.getElementById('btn-map-online').textContent = t.mapOnline;
+            ['fc-cat-select', 'quiz-cat-filter'].forEach(id => document.getElementById(id).setAttribute('aria-label', t.filterCatLabel.replace(':', '')));
+            document.getElementById('sidebar-quick-search').setAttribute('aria-label', t.quickSearchPlaceholder.replace('...', ''));
+            document.getElementById('full-table-search').setAttribute('aria-label', t.searchLabel);
+            document.getElementById('wq-spell-input').setAttribute('aria-label', t.wqSpellPlaceholder.replace('...', ''));
+
+            // עדכון טקסטים קבועים בממשק
+            document.getElementById('hdr-subtitle').textContent = t.hdrSub;
+            document.getElementById('nav-tab-map').textContent = t.navMap;
+            document.getElementById('nav-tab-vocab').textContent = t.navVocab;
+            document.getElementById('nav-tab-fc').textContent = t.navFc;
+            document.getElementById('nav-tab-quiz').textContent = t.navQuiz;
+
+            document.getElementById('btn-mode-explore').textContent = t.modeExplore;
+            document.getElementById('btn-mode-find').textContent = t.modeFind;
+            document.getElementById('btn-mode-name').textContent = t.modeName;
+
+            document.getElementById('btn-zoom-all').textContent = t.zoomAll;
+            document.getElementById('activity-name').textContent = region.name;
+            region.quickViews.forEach((view, index) => {
+                document.getElementById('btn-zoom-' + (index + 1)).textContent = t[view.label];
+            });
+
+            document.getElementById('lbl-filter-cat').textContent = t.filterCatLabel;
+            renderCategoryFilter('map-filter-select', t);
+
+            const tileSel = document.getElementById('map-tile-select');
+            tileSel.options[0].textContent = t.tileVector;
+            tileSel.options[1].textContent = t.tileGray;
+            tileSel.options[2].textContent = t.tilePhysical;
+            tileSel.options[3].textContent = t.tileOsm;
+
+            document.getElementById('txt-show-labels').textContent = t.showLabels;
+
+            document.getElementById('map-legend-items').innerHTML = categories.map(([, key, color]) =>
+                `<span class="inline-flex items-center gap-1 font-bold text-slate-700"><span class="w-3 h-3 ${color} inline-block"></span> ${t['leg' + key] || 'Plus TOPO'}</span>`
+            ).join('');
+            document.getElementById('map-legend-hint').textContent = t.legHint;
+
+            document.getElementById('lbl-dutch-name').textContent = t.lblDutchName;
+            document.getElementById('txt-speak-btn').textContent = t.btnSpeak;
+            document.getElementById('txt-center-btn').textContent = t.btnCenter;
+            document.getElementById('lbl-how-to-pron').textContent = t.lblPron;
+            document.getElementById('lbl-in-local-lang').textContent = t.lblLocalLang;
+            document.getElementById('lbl-map-score').textContent = t.lblScore;
+            document.getElementById('btn-map-quiz-speak').textContent = t.btnSpeakQuiz;
+            document.getElementById('btn-map-quiz-next').textContent = t.btnNext;
+            document.getElementById('lbl-sidebar-list-title').textContent = t.sidebarListTitle;
+            document.getElementById('sidebar-quick-search').placeholder = t.quickSearchPlaceholder;
+
+            if (selectedItem) updateHardItemBtn();
+
+            // לשונית 2
+            document.getElementById('vocab-sentences-heading').textContent = t.sentencesHeading;
+            document.getElementById('vocab-dict-heading').textContent = t.dictHeading;
+            document.getElementById('vocab-tables-heading').textContent = t.tablesHeading;
+            document.getElementById('full-table-search').placeholder = t.tableSearchPlaceholder;
+
+            // לשונית 3 (כרטיסיות)
+            document.getElementById('fc-main-heading').textContent = t.fcHeading;
+            document.getElementById('btn-fc-shuffle').textContent = t.fcShuffle;
+            document.getElementById('fc-front-prompt').textContent = t.fcFrontPrompt;
+            document.getElementById('fc-front-hint').textContent = t.fcFrontHint;
+            document.getElementById('fc-back-label').textContent = t.fcBackLabel;
+            document.getElementById('btn-fc-speak').textContent = t.fcSpeakAgain;
+            document.getElementById('fc-back-hint').textContent = t.fcBackHint;
+            document.getElementById('btn-fc-prev').textContent = t.fcPrev;
+            document.getElementById('btn-fc-next').textContent = t.fcNext;
+
+            renderCategoryFilter('fc-cat-select', t);
+
+            // לשונית 4 (מבחן)
+            document.getElementById('btn-qmode-mc').textContent = t.qmodeMc;
+            document.getElementById('btn-qmode-spell').textContent = t.qmodeSpell;
+            document.getElementById('lbl-wq-score').textContent = t.lblScore;
+            document.getElementById('btn-wq-speak').textContent = t.wqSpeakHint;
+            document.getElementById('wq-spell-input').placeholder = t.wqSpellPlaceholder;
+            document.getElementById('btn-wq-check-spell').textContent = t.wqCheckBtn;
+            document.getElementById('btn-wq-next').textContent = t.wqNextBtn;
+
+            renderCategoryFilter('quiz-cat-filter', t);
+
+            // רינדור מחדש של כל החלקים הדינמיים לפי השפה החדשה
+            if (selectedItem) setSelectedExploreItem(selectedItem, false);
+            if (mapInteractionMode !== 'explore') nextMapQuizTurn();
+            renderVocabAndTables();
+            renderFlashcard();
+            loadNextWrittenQuestion();
+        }
+
+        let map = null;
+        let currentTileLayer = null;
+        let vectorCountriesLayer = null;
+        let markersDict = {};
+        let selectedItem = topoData.find(item => item.id === region.initialItem);
+        let mapInteractionMode = 'explore'; // 'explore' | 'find' | 'name'
+        let mapQuizTarget = null;
+        let mapQuizScore = 0;
+        let mapQuizTotal = 0;
+        let mapQuizLocked = false;
+        let mapQuizAdvanceTimer = null; // מעבר אוטומטי לשאלה הבאה אחרי תשובה נכונה
+
+        // ביטול מעבר אוטומטי שממתין - כשעוברים שאלה ידנית, משנים סינון או מצב
+        function cancelPendingAdvance() {
+            if (mapQuizAdvanceTimer) { clearTimeout(mapQuizAdvanceTimer); mapQuizAdvanceTimer = null; }
+        }
+
+        // מצב כרטיסיות
+        let fcDeck = [...topoData];
+        let fcIndex = 0;
+        let fcFlipped = false;
+
+        // מערכת פריטים קשים (דורש חזרה)
+        let hardItems = safeStorage.getJSON(region.reviewKey, []);
+        if (!Array.isArray(hardItems)) hardItems = [];
+
+        // מצב מבחן וכתיב
+        let wqMode = 'mc'; // 'mc' | 'spell'
+        let wqCurrent = null;
+        let wqScore = 0;
+        let wqTotal = 0;
+        let wqAnswered = false;
+
+        // פונקציית הקראה קולית בהולנדית (Web Speech API)
+        function speakDutch(text) {
+            if (!('speechSynthesis' in window)) return;
+            try {
+                window.speechSynthesis.cancel();
+                const utter = new SpeechSynthesisUtterance(text);
+                utter.lang = 'nl-NL';
+                utter.rate = 0.88;
+                const voices = window.speechSynthesis.getVoices();
+                const nlVoice = voices.find(v => v.lang?.toLowerCase().startsWith('nl') && (!region.deviceSpeechOnly || v.localService));
+                if (region.deviceSpeechOnly && !nlVoice) return;
+                if (nlVoice) utter.voice = nlVoice;
+                window.speechSynthesis.speak(utter);
+            } catch (e) {}
+        }
+
+        // ==========================================================
+        // מפת Leaflet: ברירת המחדל היא מפה אילמת מקומית (Natural Earth, בתוך האתר).
+        // שכבות Esri / OpenStreetMap נטענות רק אם בוחרים בהן, ותמיד עם קרדיט כנדרש בתנאי השימוש שלהן.
+        // ==========================================================
+        const tileLayerDefs = {
+            esri_gray: {
+                url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+                options: { attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ', maxNativeZoom: 16 }
+            },
+            esri_physical: {
+                url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Physical_Map/MapServer/tile/{z}/{y}/{x}',
+                options: { attribution: 'Tiles &copy; Esri &mdash; Source: US National Park Service', maxNativeZoom: 8 }
+            },
+            osm: {
+                url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                options: { attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors', maxNativeZoom: 19 }
+            }
+        };
+        const NATURAL_EARTH_CREDIT = 'Borders: <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a>';
+
+        function setBaseMap(style) {
+            if (currentTileLayer) { map.removeLayer(currentTileLayer); currentTileLayer = null; }
+            const def = tileLayerDefs[style];
+            if (def) {
+                currentTileLayer = L.tileLayer(def.url, def.options).addTo(map);
+                currentTileLayer.bringToBack();
+            }
+            if (vectorCountriesLayer) {
+                if (style === 'vector_clean') vectorCountriesLayer.addTo(map).bringToBack();
+                else map.removeLayer(vectorCountriesLayer);
+            }
+        }
+
+        // Loads europe.geojson once for the big map and the mini maps. A failed load is forgotten, so Retry fetches again.
+        let europeGeoPromise = null;
+        function getEuropeGeo() {
+            if (!europeGeoPromise) {
+                europeGeoPromise = fetch('europe.geojson')
+                    .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+                    .catch(err => { europeGeoPromise = null; throw err; });
+            }
+            return europeGeoPromise;
+        }
+
+        // גבולות מדינות מקומיים (europe.geojson נבנה מ-Natural Earth, נחלת הכלל) - כמו באטלס בית ספר.
+        // אם הטעינה נכשלת מציגים הודעה עם "נסו שוב" ו"מפה מקוונת"; מפה חיצונית נטענת רק אם המבקר בוחר בה.
+        function loadLocalBorders(studyCountries) {
+            const errorBox = document.getElementById('map-load-error');
+            errorBox.classList.add('hidden');
+            return getEuropeGeo()
+                .then(geoData => {
+                    if (vectorCountriesLayer) map.removeLayer(vectorCountriesLayer);
+                    vectorCountriesLayer = L.geoJSON(geoData, {
+                        style: function(feature) {
+                            const name = feature.properties.name || feature.properties.NAME || '';
+                            const isTarget = studyCountries.includes(name);
+                            return {
+                                fillColor: isTarget ? '#fef9c3' : '#eef2f6',
+                                weight: isTarget ? 1.6 : 0.8,
+                                opacity: 1,
+                                color: isTarget ? '#475569' : '#94a3b8',
+                                fillOpacity: 1
+                            };
+                        },
+                        attribution: NATURAL_EARTH_CREDIT,
+                        interactive: false
+                    });
+                    if (document.getElementById('map-tile-select').value === 'vector_clean') {
+                        vectorCountriesLayer.addTo(map).bringToBack();
+                    }
+                })
+                .catch(() => {
+                    if (document.getElementById('map-tile-select').value === 'vector_clean') errorBox.classList.remove('hidden');
+                });
+        }
+
+        function initLeafletMap() {
+            map = L.map('leaflet-map', {
+                ...region.mapOptions,
+                maxZoom: 10,
+                scrollWheelZoom: false,
+                zoomControl: false // כפתורי זום משלנו, בפינה קבועה
+            });
+            // התאמה לגודל המסך: כל אזור הלימוד נראה גם בטלפון
+            map.fitBounds(region.studyBounds, region.fitOptions);
+
+            // הפעלת כפתורי הזום המותאמים אישית (במקום אלו של Leaflet)
+            document.getElementById('custom-zoom-in').addEventListener('click', () => map.zoomIn());
+            document.getElementById('custom-zoom-out').addEventListener('click', () => map.zoomOut());
+
+            // גבולות מדינות מקומיים (europe.geojson נבנה מ-Natural Earth, נחלת הכלל) - כמו באטלס בית ספר
+            loadLocalBorders(region.studyCountries);
+
+            region.drawGeographicOverlays?.(map);
+            renderLeafletMarkers();
+        }
+
+        // ==========================================================
+        // Mini map (flashcards and written quiz): the study region with ONE place marked by a dot.
+        // No letters, numbers or names, so children learn where a place is (like the blind map in the school test).
+        // Places with a close neighbour (e.g. Antwerpen and Brussel) also get a zoomed inset in the bottom-left corner.
+        // Drawn as SVG from the local europe.geojson; nothing is loaded from outside.
+        // ==========================================================
+        const MINI_BOUNDS = region.miniBounds;
+        const MINI_W = 300;
+        function mercY(lat) { return Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)); }
+        const MINI_H = Math.round(MINI_W * (mercY(MINI_BOUNDS.n) - mercY(MINI_BOUNDS.s)) / ((MINI_BOUNDS.e - MINI_BOUNDS.w) * Math.PI / 180));
+        function miniProject(lat, lng) {
+            return [
+                (lng - MINI_BOUNDS.w) / (MINI_BOUNDS.e - MINI_BOUNDS.w) * MINI_W,
+                (mercY(MINI_BOUNDS.n) - mercY(lat)) / (mercY(MINI_BOUNDS.n) - mercY(MINI_BOUNDS.s)) * MINI_H
+            ];
+        }
+        function miniLinePath(coords, close) {
+            // coords: [lng, lat] pairs (GeoJSON order). Points closer than 0.35px to the previous one are skipped.
+            let d = '', last = null;
+            coords.forEach((c, i) => {
+                const [x, y] = miniProject(c[1], c[0]);
+                if (last && i < coords.length - 1 && Math.abs(x - last[0]) < 0.35 && Math.abs(y - last[1]) < 0.35) return;
+                d += (d ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1);
+                last = [x, y];
+            });
+            return d + (close ? 'Z' : '');
+        }
+        let miniLandMarkup = null; // built once from the GeoJSON
+        function buildMiniLandMarkup(geoData) {
+            const other = [], study = [];
+            geoData.features.forEach(f => {
+                const g = f.geometry;
+                if (!g) return;
+                const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+                const d = polys.map(poly => poly.map(ring => miniLinePath(ring, true)).join('')).join('');
+                const name = f.properties.name || f.properties.NAME || '';
+                (region.studyCountries.includes(name) ? study : other).push(d);
+            });
+            const rivers = (region.rivers || []).map(r => miniLinePath(r.coords.map(([lat, lng]) => [lng, lat]), false)).join('');
+            return `<path class="mm-land" d="${other.join('')}"/><path class="mm-land mm-study" d="${study.join('')}"/><path class="mm-river" d="${rivers}"/>`;
+        }
+        // A place needs a zoomed inset when another place is less than ~0.9° away
+        function miniNeedsInset(item) {
+            const k = Math.cos(item.lat * Math.PI / 180);
+            return topoData.some(o => o.id !== item.id && Math.hypot((o.lng - item.lng) * k, o.lat - item.lat) < 0.9);
+        }
+        let miniClipSeq = 0;
+        function miniMapSvg(item, t) {
+            const [x, y] = miniProject(item.lat, item.lng);
+            const land = miniLandMarkup || '';
+            let inset = '';
+            let mainDot = `<circle class="mm-halo" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="11"/><circle class="mm-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.5"/>`;
+            if (miniNeedsInset(item)) {
+                const zoom = 4;
+                const size = Math.round(MINI_W * (region.miniInsetScale || 0.44));          // inset box size in the drawing
+                const ix = 6, iy = MINI_H - size - 6;              // bottom-left corner (sea and Spain, never a study place)
+                const half = size / zoom / 2;                      // half of the zoomed area, in drawing units
+                const clipId = 'mm-clip-' + (++miniClipSeq);
+                mainDot = `<rect class="mm-zoom-box" x="${(x - half).toFixed(1)}" y="${(y - half).toFixed(1)}" width="${(half * 2).toFixed(1)}" height="${(half * 2).toFixed(1)}"/>`;
+                inset = `
+                    <clipPath id="${clipId}"><rect x="${ix}" y="${iy}" width="${size}" height="${size}"/></clipPath>
+                    <g clip-path="url(#${clipId})">
+                        <rect class="mm-sea" x="${ix}" y="${iy}" width="${size}" height="${size}"/>
+                        <g transform="translate(${(ix + size / 2 - x * zoom).toFixed(1)} ${(iy + size / 2 - y * zoom).toFixed(1)}) scale(${zoom})">${land}</g>
+                        <circle class="mm-halo" cx="${ix + size / 2}" cy="${iy + size / 2}" r="12"/>
+                        <circle class="mm-dot" cx="${ix + size / 2}" cy="${iy + size / 2}" r="6"/>
+                    </g>
+                    <rect class="mm-frame" x="${ix}" y="${iy}" width="${size}" height="${size}"/>`;
+            }
+            return `<svg class="mini-map" viewBox="0 0 ${MINI_W} ${MINI_H}" role="img" aria-label="${t.miniMapAria}">
+                <rect class="mm-sea" width="${MINI_W}" height="${MINI_H}"/>${land}${mainDot}${inset}</svg>`;
+        }
+        // Draws the mini map for `item` into the element with id `boxId`. If the map file fails, explain it and offer Retry.
+        function renderMiniMap(boxId, item) {
+            const box = document.getElementById(boxId);
+            if (!box || !item) return;
+            box.dataset.itemId = item.id;
+            const draw = () => {
+                if (box.dataset.itemId !== item.id) return; // a newer question/card was shown meanwhile
+                box.innerHTML = miniMapSvg(item, uiTranslations[currentLang]);
+            };
+            if (miniLandMarkup) { draw(); return; }
+            box.innerHTML = `<div class="aspect-[300/325] bg-sky-100"></div>`;
+            getEuropeGeo()
+                .then(geo => { if (!miniLandMarkup) miniLandMarkup = buildMiniLandMarkup(geo); draw(); })
+                .catch(() => {
+                    if (box.dataset.itemId !== item.id) return;
+                    const t = uiTranslations[currentLang];
+                    box.innerHTML = `<div class="aspect-[300/325] bg-amber-50 text-amber-950 flex flex-col items-center justify-center gap-2 p-3 text-xs font-semibold text-center">
+                        <p>${t.miniMapError}</p>
+                        <button type="button" class="mm-retry bg-teal-700 hover:bg-teal-800 text-white font-bold px-3 py-1.5 rounded-lg">${t.mapRetry}</button></div>`;
+                    box.querySelector('.mm-retry').addEventListener('click', (e) => { e.stopPropagation(); renderMiniMap(boxId, item); });
+                });
+        }
+
+        // Text without the map codes in brackets, e.g. "Hoofdstad van Ierland (1)" -> "Hoofdstad van Ierland".
+        // Quizzes and flashcards never show codes: the school test has plain dots only.
+        function withoutCodes(text) {
+            return String(text || '')
+                .replace(/\s*\([^)]*(?:letter l\b|lowercase l|буква l|אות l|number 9|цифра 9|כ-9)[^)]*\)/g, '')
+                .replace(/\s*\((?:[A-Za-z]{1,2}|\d{1,2})(?:\s*-\s*[^)]*)?\)/g, '')
+                .replace(/\s+\d{1,2}\)/g, ')')
+                .replace(/\s+([.,])/g, '$1')
+                .trim();
+        }
+        // Name in the child's language for quizzes. Dutch has no translation (the "name" is a code hint), so none is shown.
+        function getQuizLocalName(item) {
+            return currentLang === 'nl' ? '' : withoutCodes(getItemLocalName(item));
+        }
+        // Wrong answers come from the same category first (countries with countries), so the category gives nothing away.
+        function pickDistractors(target, n, filter) {
+            const shuffle = arr => arr.map(v => [Math.random(), v]).sort((a, b) => a[0] - b[0]).map(p => p[1]);
+            const options = filter === 'core' ? itemsInCategory(filter) : topoData;
+            const same = shuffle(options.filter(item => item.id !== target.id && item.cat === target.cat));
+            const rest = shuffle(options.filter(item => item.id !== target.id && item.cat !== target.cat));
+            return [...same, ...rest].slice(0, n);
+        }
+
+        function getCategoryPinClass(cat) {
+            if (cat === 'Plus TOPO') return 'pin-Plus';
+            return 'pin-' + cat;
+        }
+
+        // Keep marker size constant across zoom levels.
+        // כל סימון הוא כפתור שאפשר להגיע אליו במקלדת (Tab) ולבחור ב-Enter או ברווח.
+        function renderLeafletMarkers() {
+            // אם המשתמש עבד במקלדת על סימון, נחזיר אליו את הפוקוס אחרי הרינדור מחדש
+            const focusedId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.itemId : null;
+
+            Object.values(markersDict).forEach(m => map.removeLayer(m));
+            markersDict = {};
+
+            const t = uiTranslations[currentLang];
+            const filterCat = document.getElementById('map-filter-select').value;
+            const showLabels = document.getElementById('chk-show-labels').checked && mapInteractionMode === 'explore';
+
+            const isQuiz = mapInteractionMode !== 'explore';
+            const visibleItems = itemsInCategory(filterCat);
+            // In a quiz the dots are added west to east, so Tab order and the screen-reader numbers give no hint of the category
+            if (isQuiz) visibleItems.sort((a, b) => a.lng - b.lng);
+
+            visibleItems.forEach((item, index) => {
+                const isSelected = selectedItem && selectedItem.id === item.id;
+                const pinClass = getCategoryPinClass(item.cat);
+
+                // במצב "זהה את הסימון", הסימון הנשאל מודגש בכתום
+                const isTargetHighlight = (mapInteractionMode === 'name' && mapQuizTarget && mapQuizTarget.id === item.id);
+
+                // Quiz: a plain dot, no letter or number (like the school test). Explore: the code, for checking the atlas.
+                const html = isQuiz
+                    ? `<div id="pin-dom-${item.id}" class="topo-pin quiz-dot ${isTargetHighlight ? 'selected-pin' : ''}"></div>`
+                    : `
+                    <div id="pin-dom-${item.id}" class="topo-pin ${pinClass} ${isSelected ? 'selected-pin' : ''}">
+                        <span>${item.code}</span>
+                        ${showLabels ? `<span class="topo-pin-label">${item.nl}</span>` : ''}
+                    </div>
+                `;
+
+                const icon = L.divIcon({
+                    className: 'topo-marker-wrapper',
+                    html: html,
+                    iconSize: [28, 28],
+                    iconAnchor: [14, 14]
+                });
+
+                // בזמן חידון לא מגלים את השם או הקוד בתווית הנגישות - רק "נקודה" ומספר לפי הסדר ממערב למזרח
+                const accessibleName = isQuiz
+                    ? `${t.dotAria} ${index + 1}`
+                    : `${t.pinAria} ${item.code}: ${item.nl}`;
+
+                const marker = L.marker([item.lat, item.lng], { icon: icon, keyboard: true, title: mapInteractionMode === 'explore' ? item.nl : '' }).addTo(map);
+                marker.on('click', () => handleMarkerClick(item));
+                const el = marker.getElement();
+                if (el) {
+                    el.dataset.itemId = item.id;
+                    el.setAttribute('aria-label', accessibleName);
+                    el.addEventListener('keydown', (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleMarkerClick(item);
+                        }
+                    });
+                }
+                markersDict[item.id] = marker;
+            });
+
+            if (focusedId && markersDict[focusedId]) {
+                const again = markersDict[focusedId].getElement();
+                if (again) again.focus({ preventScroll: true });
+            }
+            renderSidebarQuickList();
+        }
+
+        // לחיצה על סימון במפה
+        function handleMarkerClick(item) {
+            const t = uiTranslations[currentLang];
+            if (mapInteractionMode === 'explore') {
+                setSelectedExploreItem(item, false);
+                speakDutch(item.nl);
+            } else if (mapInteractionMode === 'find') {
+                if (mapQuizLocked || !mapQuizTarget) return;
+                const pinEl = document.getElementById('pin-dom-' + item.id);
+                mapQuizTotal++;
+
+                if (item.id === mapQuizTarget.id) {
+                    mapQuizLocked = true;
+                    mapQuizScore++;
+                    if (pinEl) pinEl.classList.add('correct-pin');
+                    const local = getQuizLocalName(item);
+                    setMapQuizFeedback(`${t.correctMsg} ${item.nl}${local ? ` (${local})` : ''}`, 'text-emerald-700');
+                    speakDutch(item.nl);
+                    updateMapQuizScoreUI();
+                    cancelPendingAdvance();
+                    mapQuizAdvanceTimer = setTimeout(() => { mapQuizAdvanceTimer = null; nextMapQuizTurn(); }, 1100);
+                } else {
+                    if (pinEl) pinEl.classList.add('wrong-pin');
+                    setMapQuizFeedback(`${t.wrongPinMsg} ${item.nl}. ${t.searchForMsg} ${mapQuizTarget.nl}!`, 'text-rose-700');
+                    speakDutch(item.nl);
+                    updateMapQuizScoreUI();
+                }
+            } else if (mapInteractionMode === 'name') {
+                speakDutch(item.nl);
+            }
+        }
+
+        // עדכון כרטיס הפרטים במצב למידה חופשי
+        function setSelectedExploreItem(item, flyTo = false) {
+            selectedItem = item;
+            document.getElementById('info-cat-badge').textContent = `${getItemCatLocal(item)} (${item.cat})`;
+            document.getElementById('info-code-badge').textContent = item.code;
+            document.getElementById('info-nl-name').textContent = item.nl;
+            document.getElementById('info-pron').textContent = getItemPron(item);
+            document.getElementById('info-he-name').textContent = getItemLocalName(item);
+            document.getElementById('info-desc').textContent = getItemDesc(item);
+
+            updateHardItemBtn();
+
+            // עדכון הדגשת הסימון במפה בלי לרנדר מחדש את כל המפה
+            document.querySelectorAll('.topo-pin').forEach(el => el.classList.remove('selected-pin'));
+            const activePin = document.getElementById('pin-dom-' + item.id);
+            if (activePin) activePin.classList.add('selected-pin');
+
+            if (flyTo && map) {
+                map.panTo([item.lat, item.lng], { animate: !prefersReducedMotion });
+            }
+            renderSidebarQuickList();
+        }
+
+        // List of places in the current category.
+        function renderSidebarQuickList() {
+            const listEl = document.getElementById('sidebar-items-list');
+            const filterCat = document.getElementById('map-filter-select').value;
+            const searchVal = document.getElementById('sidebar-quick-search').value.trim().toLowerCase();
+
+            const filtered = itemsInCategory(filterCat).filter(item => {
+                if (!searchVal) return true;
+                const localName = getItemLocalName(item).toLowerCase();
+                return item.nl.toLowerCase().includes(searchVal) ||
+                       localName.includes(searchVal) ||
+                       item.he.includes(searchVal) ||
+                       item.code.toLowerCase().includes(searchVal);
+            });
+
+            if (filtered.length === 0) {
+                const t = uiTranslations[currentLang];
+                listEl.innerHTML = `<p class="empty-note text-xs text-slate-600 leading-relaxed p-2">${filterCat === 'hard' && !searchVal ? t.emptyHard : t.noResults}</p>`;
+                return;
+            }
+            listEl.innerHTML = filtered.map(item => {
+                const isSel = selectedItem && selectedItem.id === item.id && mapInteractionMode === 'explore';
+                const pinClass = getCategoryPinClass(item.cat);
+                return `
+                    <button type="button" onclick="selectFromSidebar('${item.id}')"
+                            class="w-full text-start px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition text-xs ${isSel ? 'bg-teal-50 border border-teal-300 font-bold' : 'hover:bg-slate-100 border border-transparent'}">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="w-6 h-6 rounded-md ${pinClass} text-white font-extrabold flex items-center justify-center text-[11px] shrink-0">${item.code}</span>
+                            <span class="font-bold text-slate-800 truncate" dir="ltr">${item.nl}</span>
+                            ${hardItems.includes(item.id) ? `<span title="${uiTranslations[currentLang].hardStar}" aria-label="${uiTranslations[currentLang].hardStar}">⭐</span>` : ''}
+                        </div>
+                        <span class="text-slate-500 truncate text-[11px]">${getItemLocalName(item)}</span>
+                    </button>
+                `;
+            }).join('');
+        }
+
+        function selectFromSidebar(itemId) {
+            const item = topoData.find(i => i.id === itemId);
+            if (!item) return;
+            if (mapInteractionMode !== 'explore') {
+                setMapInteractionMode('explore');
+            }
+            setSelectedExploreItem(item, true);
+            speakDutch(item.nl);
+        }
+
+        // ==========================================================
+        // מצבי אימון על המפה (Find on Map / Name the Symbol)
+        // ==========================================================
+        function setMapInteractionMode(mode) {
+            cancelPendingAdvance();
+            mapInteractionMode = mode;
+            const btnExplore = document.getElementById('btn-mode-explore');
+            const btnFind = document.getElementById('btn-mode-find');
+            const btnName = document.getElementById('btn-mode-name');
+
+            const activeCls = "px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-teal-700 text-white shadow-sm transition";
+            const idleCls = "px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition";
+
+            btnExplore.className = mode === 'explore' ? activeCls : idleCls;
+            btnFind.className = mode === 'find' ? activeCls : idleCls;
+            btnName.className = mode === 'name' ? activeCls : idleCls;
+            btnExplore.setAttribute('aria-pressed', String(mode === 'explore'));
+            btnFind.setAttribute('aria-pressed', String(mode === 'find'));
+            btnName.setAttribute('aria-pressed', String(mode === 'name'));
+            // The colour/code legend describes the Explore pins; quiz dots are all alike
+            document.getElementById('map-legend-items').classList.toggle('hidden', mode !== 'explore');
+
+            const exploreView = document.getElementById('side-explore-view');
+            const quizView = document.getElementById('side-quiz-view');
+
+            if (mode === 'explore') {
+                exploreView.classList.remove('hidden');
+                quizView.classList.add('hidden');
+                renderLeafletMarkers();
+            } else {
+                exploreView.classList.add('hidden');
+                quizView.classList.remove('hidden');
+                document.getElementById('chk-show-labels').checked = false;
+                mapQuizScore = 0;
+                mapQuizTotal = 0;
+                updateMapQuizScoreUI();
+                nextMapQuizTurn();
+            }
+        }
+
+        function nextMapQuizTurn() {
+            cancelPendingAdvance();
+            const t = uiTranslations[currentLang];
+            mapQuizLocked = false;
+            const filterCat = document.getElementById('map-filter-select').value;
+            const pool = itemsInCategory(filterCat);
+            const choicesBox = document.getElementById('map-quiz-choices');
+            const emptyBox = document.getElementById('map-quiz-empty');
+            const bodyBox = document.getElementById('map-quiz-body');
+            const nextBtn = document.getElementById('btn-map-quiz-next');
+            document.getElementById('map-quiz-mode-title').textContent = mapInteractionMode === 'find' ? t.modeFind : t.modeName;
+
+            // אין מה לשאול (למשל "דורש חזרה" בלי כוכבים): מצב ריק במקום שאלה על מקום שלא מוצג במפה
+            if (pool.length === 0) {
+                mapQuizTarget = null;
+                emptyBox.textContent = filterCat === 'hard' ? t.emptyHard : t.noResults;
+                emptyBox.classList.remove('hidden');
+                bodyBox.classList.add('hidden');
+                choicesBox.classList.add('hidden');
+                nextBtn.disabled = true;
+                nextBtn.classList.add('opacity-50');
+                setMapQuizFeedback('', 'text-slate-500');
+                renderLeafletMarkers();
+                return;
+            }
+            emptyBox.classList.add('hidden');
+            bodyBox.classList.remove('hidden');
+            nextBtn.disabled = false;
+            nextBtn.classList.remove('opacity-50');
+            mapQuizTarget = pool[Math.floor(Math.random() * pool.length)];
+
+            if (mapInteractionMode === 'find') {
+                document.getElementById('map-quiz-prompt-label').textContent = t.findPrompt;
+                document.getElementById('map-quiz-target-main').textContent = mapQuizTarget.nl;
+                const local = getQuizLocalName(mapQuizTarget);
+                document.getElementById('map-quiz-target-sub').textContent = `${getItemPron(mapQuizTarget)} • ${local ? `${local} (${getItemCatLocal(mapQuizTarget)})` : getItemCatLocal(mapQuizTarget)}`;
+                choicesBox.classList.add('hidden');
+                setMapQuizFeedback(t.findWait, 'text-slate-500');
+                renderLeafletMarkers();
+                speakDutch(mapQuizTarget.nl);
+            } else if (mapInteractionMode === 'name') {
+                // Only the orange dot on the map shows which place is asked: no code and no translated name as a hint
+                document.getElementById('map-quiz-prompt-label').textContent = t.namePrompt;
+                document.getElementById('map-quiz-target-main').textContent = '🟠';
+                document.getElementById('map-quiz-target-sub').textContent = getItemCatLocal(mapQuizTarget);
+
+                // 4 אפשרויות, מאותה קטגוריה ככל האפשר
+                const distractors = pickDistractors(mapQuizTarget, 3, filterCat);
+                const opts = [mapQuizTarget, ...distractors].sort(() => Math.random() - 0.5);
+
+                choicesBox.classList.remove('hidden');
+                choicesBox.innerHTML = opts.map(o => `
+                    <button type="button" data-id="${o.id}" onclick="checkMapNameChoice(this, '${o.id}')"
+                            class="bg-slate-100 hover:bg-teal-50 border border-slate-300 rounded-xl py-1.5 px-2 text-xs font-extrabold text-slate-800 truncate" dir="ltr">
+                        ${o.nl}
+                    </button>
+                `).join('');
+
+                setMapQuizFeedback(t.nameWait, 'text-slate-500');
+                renderLeafletMarkers();
+                map.panTo([mapQuizTarget.lat, mapQuizTarget.lng], { animate: !prefersReducedMotion });
+            }
+        }
+
+        function checkMapNameChoice(btn, chosenId) {
+            if (mapQuizLocked || !mapQuizTarget) return;
+            const t = uiTranslations[currentLang];
+            mapQuizTotal++;
+            const chosenItem = topoData.find(i => i.id === chosenId);
+
+            if (chosenId === mapQuizTarget.id) {
+                mapQuizLocked = true;
+                mapQuizScore++;
+                btn.className = "bg-emerald-700 text-white border border-emerald-800 rounded-xl py-1.5 px-2 text-xs font-extrabold truncate";
+                const local = getQuizLocalName(mapQuizTarget);
+                setMapQuizFeedback(`${t.correctMsg} ${mapQuizTarget.nl}${local ? ` (${local})` : ''}`, 'text-emerald-700');
+                speakDutch(mapQuizTarget.nl);
+                updateMapQuizScoreUI();
+                cancelPendingAdvance();
+                mapQuizAdvanceTimer = setTimeout(() => { mapQuizAdvanceTimer = null; nextMapQuizTurn(); }, 1100);
+            } else {
+                btn.className = "bg-rose-700 text-white border border-rose-800 rounded-xl py-1.5 px-2 text-xs font-extrabold truncate";
+                setMapQuizFeedback(`${t.wrongChoiceMsg} ${chosenItem ? chosenItem.nl : ''}. ${t.tryAgainMsg}`, 'text-rose-700');
+                updateMapQuizScoreUI();
+            }
+        }
+
+        function setMapQuizFeedback(msg, colorCls) {
+            const el = document.getElementById('map-quiz-feedback');
+            el.className = `text-xs font-bold leading-snug ${colorCls}`;
+            el.textContent = msg;
+        }
+
+        function updateMapQuizScoreUI() {
+            document.getElementById('map-quiz-score').textContent = mapQuizScore;
+            document.getElementById('map-quiz-total').textContent = mapQuizTotal;
+        }
+
+        // ==========================================================
+        // לשונית 2: מילון וטבלאות מלאות ב-4 שפות
+        // ==========================================================
+        function renderVocabAndTables() {
+            const t = uiTranslations[currentLang];
+
+            // רינדור משפטי ההוראות מתוך המבחן
+            const sentGrid = document.getElementById('vocab-sentences-grid');
+            if (sentGrid) {
+                sentGrid.innerHTML = worksheetSentences.map(s => {
+                    const info = currentLang === 'nl' ? s.nl_info : (s[currentLang] || s.he);
+                    return `
+                        <div class="bg-white/10 border border-white/15 rounded-2xl p-3.5 flex flex-col justify-between gap-2">
+                            <div>
+                                <div class="font-bold text-amber-300 text-sm" dir="ltr">${s.nl}</div>
+                                <div class="text-xs text-slate-200 mt-1 font-semibold">${info.trans}</div>
+                                <div class="text-[11px] text-teal-200 mt-1">${info.pron}</div>
+                            </div>
+                            <button type="button" onclick="speakDutch('${s.speak}')" class="topo-speech self-end bg-teal-500 hover:bg-teal-400 text-slate-950 font-bold px-3 py-1 rounded-lg text-xs">🔊 ${t.btnSpeak}</button>
+                        </div>
+                    `;
+                }).join('');
+            }
+
+            // רינדור כרטיסי אוצר המילים
+            const vocabGrid = document.getElementById('vocab-cards-grid');
+            vocabGrid.innerHTML = coreVocabData.map(v => {
+                const localMeaning = currentLang === 'ru' ? v.ru : (currentLang === 'en' ? v.en : (currentLang === 'nl' ? v.nl_desc : v.he));
+                const localPron = currentLang === 'ru' ? v.pron_ru : (currentLang === 'en' ? v.pron_en : (currentLang === 'nl' ? v.pron_nl : v.pron));
+                const localTip = currentLang === 'ru' ? v.tip_ru : (currentLang === 'en' ? v.tip_en : (currentLang === 'nl' ? v.tip_nl : v.tip));
+                return `
+                    <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 flex items-center justify-between gap-2">
+                        <div>
+                            <div class="font-black text-base text-slate-900" dir="ltr">${v.nl}</div>
+                            <div class="text-xs font-bold text-teal-800">${localMeaning}</div>
+                            <div class="text-[11px] text-amber-800 font-medium">${t.lblPron} ${localPron}</div>
+                            <div class="text-[11px] text-slate-500">${localTip}</div>
+                        </div>
+                        <button type="button" onclick="speakDutch('${v.nl}')" class="topo-speech bg-teal-700 hover:bg-teal-800 text-white p-2.5 rounded-xl text-xs font-bold shrink-0">🔊</button>
+                    </div>
+                `;
+            }).join('');
+
+            renderFullTables();
+        }
+
+        function renderFullTables() {
+            const t = uiTranslations[currentLang];
+            const q = document.getElementById('full-table-search').value.trim().toLowerCase();
+
+            const container = document.getElementById('full-tables-container');
+            container.innerHTML = '';
+
+            categories.forEach(([category, key], index) => {
+                const items = topoData.filter(item => {
+                    if (item.cat !== category) return false;
+                    if (!q) return true;
+                    const locName = getItemLocalName(item).toLowerCase();
+                    const locPron = getItemPron(item).toLowerCase();
+                    return item.nl.toLowerCase().includes(q) ||
+                           locName.includes(q) ||
+                           locPron.includes(q) ||
+                           item.he.includes(q) ||
+                           item.code.toLowerCase().includes(q);
+                });
+
+                if (!items.length) return;
+
+                const html = `
+                    <div class="space-y-2">
+                        <h4 class="text-sm sm:text-base font-extrabold text-slate-800 bg-slate-100 px-3.5 py-2 rounded-xl border-s-4 border-teal-600">${index + 1}. ${t['filter' + key]}</h4>
+                        <div class="overflow-x-auto rounded-2xl border border-slate-200">
+                            <table class="w-full text-xs sm:text-sm text-start">
+                                <thead class="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                                    <tr>
+                                        <th class="p-2.5 w-14 text-center">${t.thCode}</th>
+                                        <th class="p-2.5 text-start">${t.thDutch}</th>
+                                        <th class="p-2.5 text-start">${t.thLocal}</th>
+                                        <th class="p-2.5 text-start">${t.thPron}</th>
+                                        <th class="p-2.5 text-start hidden md:table-cell">${t.thDesc}</th>
+                                        <th class="p-2.5 w-24 text-center">${t.thActions}</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-slate-100">
+                                    ${items.map(item => `
+                                        <tr class="hover:bg-slate-50">
+                                            <td class="p-2.5 text-center">
+                                                <span class="inline-block font-black px-2 py-0.5 rounded bg-slate-800 text-white text-xs">${item.code}</span>
+                                            </td>
+                                            <td class="p-2.5 font-extrabold text-slate-900" dir="ltr">${item.nl}</td>
+                                            <td class="p-2.5 font-bold text-teal-800">${getItemLocalName(item)}</td>
+                                            <td class="p-2.5 text-amber-900 font-semibold">${getItemPron(item)}</td>
+                                            <td class="p-2.5 text-xs text-slate-500 hidden md:table-cell">${getItemDesc(item)}</td>
+                                            <td class="p-2.5 text-center">
+                                                <div class="flex items-center justify-center gap-1">
+                                                    <button type="button" onclick="speakDutch('${item.nl.replace(/'/g, "\\'")}')" class="topo-speech bg-teal-100 hover:bg-teal-200 text-teal-900 px-2 py-1 rounded-lg text-xs font-bold">🔊</button>
+                                                    <button type="button" onclick="focusItemOnMap('${item.id}')" class="bg-amber-100 hover:bg-amber-200 text-amber-900 px-2 py-1 rounded-lg text-xs font-bold">🗺️</button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                `;
+                container.insertAdjacentHTML('beforeend', html);
+            });
+        }
+
+        function focusItemOnMap(itemId) {
+            const item = topoData.find(i => i.id === itemId);
+            if (!item) return;
+            switchMainTab('map');
+            setMapInteractionMode('explore');
+            document.getElementById('map-filter-select').value = 'all';
+            renderLeafletMarkers();
+            setSelectedExploreItem(item, true);
+            speakDutch(item.nl);
+        }
+
+        // ==========================================================
+        // לשונית 3: כרטיסיות זיכרון (Flashcards)
+        // ==========================================================
+        function initFlashcardsDeck() {
+            const cat = document.getElementById('fc-cat-select').value;
+            fcDeck = itemsInCategory(cat);
+            fcIndex = 0;
+            fcFlipped = false;
+            renderFlashcard();
+        }
+
+        function setFlashcardFlipped(flipped) {
+            fcFlipped = flipped;
+            document.getElementById('fc-card-inner').classList.toggle('rotate-y-180', flipped);
+            // הצד שלא רואים "לא פעיל" - כך המקלדת וקוראי מסך לא מגיעים לכפתורים מוסתרים
+            document.getElementById('fc-face-front').inert = flipped;
+            document.getElementById('fc-face-back').inert = !flipped;
+            document.getElementById('btn-fc-flip').setAttribute('aria-pressed', String(flipped));
+        }
+
+        function toggleFlashcard() {
+            setFlashcardFlipped(!fcFlipped);
+            if (fcFlipped && fcDeck[fcIndex]) speakDutch(fcDeck[fcIndex].nl);
+        }
+
+        function renderFlashcard() {
+            const t = uiTranslations[currentLang];
+            setFlashcardFlipped(false);
+
+            const isEmpty = fcDeck.length === 0;
+            const emptyBox = document.getElementById('fc-empty');
+            emptyBox.textContent = isEmpty ? t.emptyHard : '';
+            emptyBox.classList.toggle('hidden', !isEmpty);
+            document.getElementById('fc-card-wrap').classList.toggle('hidden', isEmpty);
+            document.getElementById('fc-nav').classList.toggle('hidden', isEmpty);
+            document.getElementById('btn-fc-shuffle').disabled = isEmpty;
+            if (isEmpty) return;
+            if (fcIndex >= fcDeck.length) fcIndex = 0;
+
+            const item = fcDeck[fcIndex];
+            if (!item) return;
+
+            document.getElementById('fc-front-cat').textContent = `${getItemCatLocal(item)} (${item.cat})`;
+            document.getElementById('fc-counter').textContent = `${fcIndex + 1} / ${fcDeck.length}`;
+            // Front: only the location on a mini map. Back: the names, pronunciation and a short description (without codes).
+            renderMiniMap('fc-front-map', item);
+
+            document.getElementById('fc-back-nl').textContent = item.nl;
+            document.getElementById('fc-back-local').textContent = getQuizLocalName(item);
+            document.getElementById('fc-back-pron').textContent = `${t.lblPron} ${getItemPron(item)}`;
+            document.getElementById('fc-back-tip').textContent = withoutCodes(getItemDesc(item));
+        }
+
+        // ==========================================================
+        // לשונית 4: מבחן אמריקאי ותרגול כתיב בהולנדית ב-4 שפות
+        // ==========================================================
+        function normalizeDutchText(str) {
+            return str
+                .toLowerCase()
+                .normalize("NFD")
+                .replace(/[\u0300-\u036f]/g, "")
+                .replace(/[-']/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+        }
+
+        function loadNextWrittenQuestion() {
+            const t = uiTranslations[currentLang];
+            wqAnswered = false;
+            const cat = document.getElementById('quiz-cat-filter').value;
+            const pool = itemsInCategory(cat);
+            const emptyBox = document.getElementById('wq-empty');
+            const isEmpty = pool.length === 0;
+            emptyBox.textContent = isEmpty ? t.emptyHard : '';
+            emptyBox.classList.toggle('hidden', !isEmpty);
+            document.getElementById('wq-question-box').classList.toggle('hidden', isEmpty);
+            document.getElementById('btn-wq-next').disabled = isEmpty;
+            if (isEmpty) {
+                wqCurrent = null;
+                document.getElementById('wq-mc-area').innerHTML = '';
+                document.getElementById('wq-mc-area').classList.add('hidden');
+                document.getElementById('wq-spell-area').classList.add('hidden');
+                document.getElementById('wq-feedback-box').textContent = '';
+                return;
+            }
+
+            wqCurrent = pool[Math.floor(Math.random() * pool.length)];
+
+            document.getElementById('wq-badge').textContent = `${getItemCatLocal(wqCurrent)} (${wqCurrent.cat})`;
+            // The question is the location on the mini map; no code, name or description is shown before answering
+            renderMiniMap('wq-map', wqCurrent);
+            document.getElementById('wq-feedback-box').className = "text-xs sm:text-sm font-bold text-slate-500";
+            document.getElementById('wq-feedback-box').textContent = t.wqWaitFeedback;
+
+            if (wqMode === 'mc') {
+                document.getElementById('wq-mc-area').classList.remove('hidden');
+                document.getElementById('wq-spell-area').classList.add('hidden');
+                document.getElementById('wq-title').textContent = t.wqMcQuestion;
+                document.getElementById('wq-subtitle').textContent = '';
+
+                const distractors = pickDistractors(wqCurrent, 3, cat);
+                const opts = [wqCurrent, ...distractors].sort(() => Math.random() - 0.5);
+
+                document.getElementById('wq-mc-area').innerHTML = opts.map(o => `
+                    <button type="button" data-id="${o.id}" onclick="handleWrittenMcAnswer(this, '${o.id}')"
+                            class="bg-slate-50 hover:bg-teal-50 border-2 border-slate-200 rounded-2xl p-3 text-center transition flex flex-col items-center justify-center">
+                        <span class="text-base font-black text-slate-900" dir="ltr">${o.nl}</span>
+                        <span class="text-xs text-amber-800 font-semibold">${getItemPron(o)}</span>
+                    </button>
+                `).join('');
+            } else {
+                document.getElementById('wq-mc-area').classList.add('hidden');
+                document.getElementById('wq-spell-area').classList.remove('hidden');
+                document.getElementById('wq-title').textContent = t.wqSpellQuestion;
+                document.getElementById('wq-subtitle').textContent = `${t.lblPron} ${getItemPron(wqCurrent)}`;
+
+                const inp = document.getElementById('wq-spell-input');
+                inp.value = '';
+                inp.disabled = false;
+                inp.focus();
+            }
+        }
+
+        // צביעת כפתור תשובה כנכון/שגוי: גם הטקסט שבתוכו הופך לבהיר, כדי שיישאר קריא על הרקע הכהה
+        function paintAnswerText(btn) {
+            btn.querySelectorAll('span').forEach(sp => {
+                sp.className = sp.className.replace(/\btext-(slate|amber|teal|emerald|rose)-\d+\b/g, '').trim() + ' text-white';
+            });
+        }
+
+        function handleWrittenMcAnswer(btn, chosenId) {
+            if (wqAnswered || !wqCurrent) return;
+            const t = uiTranslations[currentLang];
+            wqAnswered = true;
+            wqTotal++;
+
+            const fb = document.getElementById('wq-feedback-box');
+            if (chosenId === wqCurrent.id) {
+                wqScore++;
+                btn.className = "bg-emerald-700 text-white border-2 border-emerald-800 rounded-2xl p-3 text-center flex flex-col items-center justify-center";
+                paintAnswerText(btn);
+                fb.className = "text-xs sm:text-sm font-extrabold text-emerald-700";
+                fb.textContent = `${t.correctMsg} ${wqCurrent.nl} (${getItemPron(wqCurrent)})`;
+            } else {
+                btn.className = "bg-rose-700 text-white border-2 border-rose-800 rounded-2xl p-3 text-center flex flex-col items-center justify-center";
+                paintAnswerText(btn);
+                fb.className = "text-xs sm:text-sm font-extrabold text-rose-700";
+                fb.textContent = `❌ ${wqCurrent.nl} (${getItemPron(wqCurrent)})`;
+            }
+            speakDutch(wqCurrent.nl);
+            document.getElementById('written-quiz-score').textContent = `${wqScore} / ${wqTotal}`;
+        }
+
+        function handleWrittenSpellCheck() {
+            if (wqAnswered || !wqCurrent) return;
+            const t = uiTranslations[currentLang];
+            const inp = document.getElementById('wq-spell-input');
+            const val = inp.value.trim();
+            if (!val) return;
+
+            wqAnswered = true;
+            wqTotal++;
+            inp.disabled = true;
+
+            const fb = document.getElementById('wq-feedback-box');
+            if (normalizeDutchText(val) === normalizeDutchText(wqCurrent.nl)) {
+                wqScore++;
+                fb.className = "text-xs sm:text-sm font-extrabold text-emerald-700";
+                fb.textContent = `${t.correctMsg} ${t.spellPrefixOk} ${wqCurrent.nl}`;
+            } else {
+                fb.className = "text-xs sm:text-sm font-extrabold text-rose-700";
+                fb.textContent = `❌ ${t.spellPrefixWrong} ${wqCurrent.nl}`;
+            }
+            speakDutch(wqCurrent.nl);
+            document.getElementById('written-quiz-score').textContent = `${wqScore} / ${wqTotal}`;
+            document.getElementById('btn-wq-next').focus();
+        }
+
+        function insertSpecialChar(ch) {
+            const inp = document.getElementById('wq-spell-input');
+            if (inp.disabled) return;
+            inp.value += ch;
+            inp.focus();
+        }
+
+        // ==========================================================
+        // החלפת לשוניות ראשיות ללא קפיצות
+        // ==========================================================
+        function switchMainTab(tabName) {
+            ['map', 'vocab', 'flashcards', 'quiz'].forEach(t => {
+                const panel = document.getElementById('tab-panel-' + t);
+                if (t === tabName) {
+                    panel.classList.remove('hidden');
+                } else {
+                    panel.classList.add('hidden');
+                }
+            });
+
+            // הכפתור הפעיל מסומן ב-aria-pressed (העיצוב שלו מוגדר ב-CSS)
+            document.querySelectorAll('.main-tab-btn').forEach(btn => {
+                btn.setAttribute('aria-pressed', String(btn.getAttribute('data-tab') === tabName));
+            });
+
+            if (tabName === 'map' && map) {
+                setTimeout(() => map.invalidateSize(), 50);
+            }
+            if (tabName === 'flashcards') {
+                if (document.getElementById('fc-cat-select').value === 'hard') initFlashcardsDeck();
+                else renderFlashcard();
+            }
+            if (tabName === 'quiz' && (!wqCurrent || document.getElementById('quiz-cat-filter').value === 'hard')) {
+                loadNextWrittenQuestion();
+            }
+        }
+
+        // ==========================================================
+        // מערכת פריטים קשים (דורש חזרה - ⭐)
+        // ==========================================================
+        function toggleHardItem() {
+            if (!selectedItem) return;
+            const idx = hardItems.indexOf(selectedItem.id);
+            if (idx > -1) {
+                hardItems.splice(idx, 1);
+            } else {
+                hardItems.push(selectedItem.id);
+            }
+            safeStorage.set(region.reviewKey, JSON.stringify(hardItems));
+            updateHardItemBtn();
+            renderSidebarQuickList(); // לעדכן את הכוכב ברשימה
+
+            // אם אנחנו מסננים כרגע לפי "דורש חזרה", נרענן את המפה
+            if (document.getElementById('map-filter-select').value === 'hard') {
+                renderLeafletMarkers();
+            }
+        }
+
+        function updateHardItemBtn() {
+            if (!selectedItem) return;
+            const btn = document.getElementById('btn-toggle-hard');
+            const txt = document.getElementById('txt-hard-btn');
+            const t = uiTranslations[currentLang];
+            btn.setAttribute('aria-pressed', String(hardItems.includes(selectedItem.id)));
+
+            if (hardItems.includes(selectedItem.id)) {
+                btn.className = "inline-flex items-center gap-1 bg-rose-100 hover:bg-rose-200 text-rose-900 font-bold px-3 py-1.5 rounded-xl text-xs transition border border-rose-300";
+                txt.textContent = t.btnUnmarkHard || 'הוסר מחזרה';
+            } else {
+                btn.className = "inline-flex items-center gap-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold px-3 py-1.5 rounded-xl text-xs transition border border-amber-200";
+                txt.textContent = t.btnMarkHard || 'סמן לחזרה';
+            }
+        }
+
+        // ==========================================================
+        // חיבור כל האירועים והכפתורים בטעינת הדף
+        // ==========================================================
+        window.addEventListener('DOMContentLoaded', () => {
+            if ('speechSynthesis' in window) {
+                window.speechSynthesis.getVoices();
+            }
+
+            if (region.deviceSpeechOnly) {
+                const updateSpeechAvailability = () => {
+                    const localDutch = window.speechSynthesis?.getVoices()
+                        .some(voice => voice.localService && voice.lang?.toLowerCase().startsWith('nl'));
+                    document.body.dataset.speechAvailable = String(Boolean(localDutch));
+                };
+                updateSpeechAvailability();
+                window.speechSynthesis?.addEventListener('voiceschanged', updateSpeechAvailability);
+            }
+            applyLanguage(currentLang);
+            initLeafletMap();
+
+            // ניווט ראשי
+            document.querySelectorAll('.main-tab-btn').forEach(btn => {
+                btn.addEventListener('click', () => switchMainTab(btn.getAttribute('data-tab')));
+            });
+
+            // מצבי מפה
+            document.getElementById('btn-mode-explore').addEventListener('click', () => setMapInteractionMode('explore'));
+            document.getElementById('btn-mode-find').addEventListener('click', () => setMapInteractionMode('find'));
+            document.getElementById('btn-mode-name').addEventListener('click', () => setMapInteractionMode('name'));
+
+            // כפתורי זום מהיר במפה
+            const viewOpts = { animate: !prefersReducedMotion };
+            document.getElementById('btn-zoom-all').addEventListener('click', () => {
+                map.fitBounds(region.studyBounds, { ...region.fitOptions, ...viewOpts });
+            });
+            region.quickViews.forEach((view, index) => {
+                document.getElementById('btn-zoom-' + (index + 1)).addEventListener('click', () => {
+                    if (view.bounds) map.fitBounds(view.bounds, { ...region.fitOptions, ...viewOpts });
+                    else map.setView(view.center, view.zoom, viewOpts);
+                });
+            });
+
+            // סינון מפה והחלפת שכבת רקע
+            document.getElementById('map-filter-select').addEventListener('change', () => {
+                cancelPendingAdvance();
+                renderLeafletMarkers();
+                if (mapInteractionMode !== 'explore') nextMapQuizTurn();
+            });
+            document.getElementById('map-tile-select').addEventListener('change', (e) => {
+                setBaseMap(e.target.value);
+                if (e.target.value !== 'vector_clean') document.getElementById('map-load-error').classList.add('hidden');
+                else if (!vectorCountriesLayer) loadLocalBorders(region.studyCountries);
+            });
+            document.getElementById('btn-map-retry').addEventListener('click', () => loadLocalBorders(region.studyCountries));
+            document.getElementById('btn-map-online').addEventListener('click', () => {
+                document.getElementById('map-load-error').classList.add('hidden');
+                document.getElementById('map-tile-select').value = 'esri_gray';
+                setBaseMap('esri_gray');
+            });
+            document.getElementById('chk-show-labels').addEventListener('change', () => renderLeafletMarkers());
+            document.getElementById('sidebar-quick-search').addEventListener('input', () => renderSidebarQuickList());
+
+            // כפתורים בכרטיס הפרטים של המפה
+            document.getElementById('btn-speak-selected').addEventListener('click', () => {
+                if (selectedItem) speakDutch(selectedItem.nl);
+            });
+            document.getElementById('btn-center-selected').addEventListener('click', () => {
+                if (selectedItem && map) map.setView([selectedItem.lat, selectedItem.lng], 7, { animate: !prefersReducedMotion });
+            });
+            document.getElementById('btn-toggle-hard').addEventListener('click', () => {
+                toggleHardItem();
+            });
+
+            // כפתורים בחידון המפה
+            document.getElementById('btn-map-quiz-speak').addEventListener('click', () => {
+                if (mapQuizTarget) speakDutch(mapQuizTarget.nl);
+            });
+            document.getElementById('btn-map-quiz-next').addEventListener('click', () => nextMapQuizTurn());
+
+            // חיפוש בטבלה המלאה
+            document.getElementById('full-table-search').addEventListener('input', () => renderFullTables());
+
+            // כרטיסיות זיכרון
+            document.getElementById('fc-cat-select').addEventListener('change', () => initFlashcardsDeck());
+            document.getElementById('btn-fc-shuffle').addEventListener('click', () => {
+                fcDeck.sort(() => Math.random() - 0.5);
+                fcIndex = 0;
+                renderFlashcard();
+            });
+            // לחיצה על הכרטיסייה או על כפתור "הפוך" (נגיש גם במקלדת)
+            document.getElementById('fc-card-inner').addEventListener('click', () => toggleFlashcard());
+            document.getElementById('btn-fc-flip').addEventListener('click', () => toggleFlashcard());
+            document.getElementById('btn-fc-speak').addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (fcDeck[fcIndex]) speakDutch(fcDeck[fcIndex].nl);
+            });
+            document.getElementById('btn-fc-next').addEventListener('click', () => {
+                if (!fcDeck.length) return;
+                fcIndex = (fcIndex + 1) % fcDeck.length;
+                renderFlashcard();
+            });
+            document.getElementById('btn-fc-prev').addEventListener('click', () => {
+                if (!fcDeck.length) return;
+                fcIndex = (fcIndex - 1 + fcDeck.length) % fcDeck.length;
+                renderFlashcard();
+            });
+
+            // מבחן אמריקאי וכתיב
+            document.getElementById('btn-qmode-mc').addEventListener('click', () => {
+                wqMode = 'mc';
+                document.getElementById('btn-qmode-mc').setAttribute('aria-pressed', 'true');
+                document.getElementById('btn-qmode-spell').setAttribute('aria-pressed', 'false');
+                document.getElementById('btn-qmode-mc').className = "px-3.5 py-1.5 rounded-xl text-xs font-bold bg-teal-700 text-white";
+                document.getElementById('btn-qmode-spell').className = "px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-200";
+                loadNextWrittenQuestion();
+            });
+            document.getElementById('btn-qmode-spell').addEventListener('click', () => {
+                wqMode = 'spell';
+                document.getElementById('btn-qmode-spell').setAttribute('aria-pressed', 'true');
+                document.getElementById('btn-qmode-mc').setAttribute('aria-pressed', 'false');
+                document.getElementById('btn-qmode-spell').className = "px-3.5 py-1.5 rounded-xl text-xs font-bold bg-teal-700 text-white";
+                document.getElementById('btn-qmode-mc').className = "px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-200";
+                loadNextWrittenQuestion();
+            });
+            document.getElementById('quiz-cat-filter').addEventListener('change', () => loadNextWrittenQuestion());
+            document.getElementById('btn-wq-speak').addEventListener('click', () => {
+                if (wqCurrent) speakDutch(wqCurrent.nl);
+            });
+            document.getElementById('btn-wq-check-spell').addEventListener('click', () => handleWrittenSpellCheck());
+            document.getElementById('wq-spell-input').addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') handleWrittenSpellCheck();
+            });
+            document.getElementById('btn-wq-next').addEventListener('click', () => loadNextWrittenQuestion());
+        });
+    </script>
+</body>
+</html>

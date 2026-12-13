@@ -15,6 +15,7 @@ Every push to `main` is built and published by Netlify automatically (about a mi
 |---|---|---|
 | Space adventure | https://ahadrorai.github.io/solar-system-madaim/ (separate site) | Hebrew, English |
 | Western Europe | `site/activities/western-europe/` (hosted here) | Hebrew, English, Dutch, Russian |
+| Northern Europe | `site/activities/northern-europe/` (hosted here) | Hebrew, English, Dutch, Russian |
 | Cito test words | `site/activities/cito-words/` (hosted here) | Dutch content; help in Hebrew, English, Dutch |
 
 ## Everyday tasks (for a human)

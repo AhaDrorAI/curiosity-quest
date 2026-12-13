@@ -13,22 +13,7 @@ const motionCss = (rules) => `
     @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
   </style>`;
 
-// ---------- Western Europe ----------
-const geo = JSON.parse(readFileSync(`${root}tools/out/europe-paths.json`, 'utf8'));
-const { width: W, height: H } = geo;
-const { box, kx } = geo.project;
-const cos = Math.cos(51 * Math.PI / 180);
-const P = (lat, lon) => [((lon - box[0]) * cos * kx), ((box[3] - lat) * kx)];
-
-// A trail hopping between capitals of the study area
-const stops = [[53.35, -6.26], [51.51, -0.13], [52.37, 4.9], [50.85, 4.35], [48.86, 2.35], [52.52, 13.4]].map(([a, b]) => P(a, b));
-const trail = 'M' + stops.map((p) => p.map((v) => v.toFixed(1)).join(' ')).join(' L');
-const pins = stops.map(([x, y], i) => `
-    <g class="pin" style="animation-delay:${(i * 0.35).toFixed(2)}s">
-      <path d="M${x.toFixed(1)} ${(y - 2).toFixed(1)} c-6 -8 -9 -11 -9 -16 a9 9 0 0 1 18 0 c0 5 -3 8 -9 16z" fill="${i === 2 ? C.teal : C.yellow}" stroke="${C.ink}" stroke-width="1.6"/>
-      <circle cx="${x.toFixed(1)}" cy="${(y - 18).toFixed(1)}" r="3.2" fill="${C.ink}"/>
-    </g>`).join('');
-
+// ---------- Geography ----------
 const compass = (cx, cy, r) => `
   <g transform="translate(${cx} ${cy})" class="compass">
     <circle r="${r}" fill="${C.white}" stroke="${C.ink}" stroke-width="1.5"/>
@@ -40,7 +25,21 @@ const compass = (cx, cy, r) => `
     <text y="${-r - 5}" text-anchor="middle" font-family="Rubik, Arial, sans-serif" font-weight="800" font-size="12" fill="${C.ink}">N</text>
   </g>`;
 
-const europe = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Map of Western Europe">${motionCss(`
+function drawEurope(file, label, capitals, parallels, meridians) {
+  const geo = JSON.parse(readFileSync(`${root}tools/out/${file}-paths.json`, 'utf8'));
+  const { width: W, height: H } = geo;
+  const { box, kx, ky, lat0 } = geo.project;
+  const cos = Math.cos(lat0 * Math.PI / 180);
+  const P = (lat, lon) => [((lon - box[0]) * cos * kx), ((box[3] - lat) * ky)];
+  const stops = capitals.map(([lat, lon]) => P(lat, lon));
+  const trail = 'M' + stops.map((p) => p.map((v) => v.toFixed(1)).join(' ')).join(' L');
+  const pins = stops.map(([x, y], i) => `
+    <g class="pin" style="animation-delay:${(i * 0.35).toFixed(2)}s">
+      <path d="M${x.toFixed(1)} ${(y - 2).toFixed(1)} c-6 -8 -9 -11 -9 -16 a9 9 0 0 1 18 0 c0 5 -3 8 -9 16z" fill="${i === 2 ? C.teal : C.yellow}" stroke="${C.ink}" stroke-width="1.6"/>
+      <circle cx="${x.toFixed(1)}" cy="${(y - 18).toFixed(1)}" r="3.2" fill="${C.ink}"/>
+    </g>`).join('');
+
+  const illustration = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${label}">${motionCss(`
     .pin { animation: hop 3.2s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
     @keyframes hop { 0%, 70%, 100% { transform: translateY(0); } 80% { transform: translateY(-5px); } }
     .route { animation: march 18s linear infinite; }
@@ -49,8 +48,8 @@ const europe = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" 
     @keyframes sway { 0%, 100% { transform: rotate(-8deg); } 50% { transform: rotate(8deg); } }`)}
   <rect width="${W}" height="${H}" fill="${C.sea}"/>
   <g stroke="#9FCBDD" stroke-width="0.8" fill="none" opacity="0.8">
-    ${[46, 48, 50, 52, 54, 56].map((lat) => { const y = P(lat, 0)[1].toFixed(1); return `<line x1="0" x2="${W}" y1="${y}" y2="${y}"/>`; }).join('')}
-    ${[-10, -5, 0, 5, 10, 15].map((lon) => { const x = P(50, lon)[0].toFixed(1); return `<line y1="0" y2="${H}" x1="${x}" x2="${x}"/>`; }).join('')}
+    ${parallels.map((lat) => { const y = P(lat, 0)[1].toFixed(1); return `<line x1="0" x2="${W}" y1="${y}" y2="${y}"/>`; }).join('')}
+    ${meridians.map((lon) => { const x = P(box[1], lon)[0].toFixed(1); return `<line y1="0" y2="${H}" x1="${x}" x2="${x}"/>`; }).join('')}
   </g>
   <g fill="${C.land}" stroke="#8FA6BF" stroke-width="0.7" stroke-linejoin="round">${geo.other.map((d) => `<path d="${d}"/>`).join('')}</g>
   <g fill="${C.study}" stroke="${C.ink}" stroke-width="1.1" stroke-linejoin="round">${geo.highlight.map((d) => `<path d="${d}"/>`).join('')}</g>
@@ -59,7 +58,15 @@ const europe = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" 
   ${compass(W - 34, H - 36, 20)}
 </svg>
 `;
-writeFileSync(`${root}site/assets/img/europe.svg`, europe);
+  writeFileSync(`${root}site/assets/img/${file}.svg`, illustration.replace(/[ \t]+$/gm, ''));
+}
+
+drawEurope('europe', 'Map of Western Europe',
+  [[53.35, -6.26], [51.51, -0.13], [52.37, 4.9], [50.85, 4.35], [48.86, 2.35], [52.52, 13.4]],
+  [46, 48, 50, 52, 54, 56], [-10, -5, 0, 5, 10, 15]);
+drawEurope('northern-europe', 'Map of Northern Europe',
+  [[64.15, -21.94], [59.91, 10.75], [55.68, 12.57], [59.33, 18.07], [59.44, 24.75], [60.17, 24.94]],
+  [54, 58, 62, 66, 70], [-20, -10, 0, 10, 20, 30, 40]);
 
 // ---------- Space ----------
 const SW = 400, SH = 289, sx = 200, sy = 150;
