@@ -6,8 +6,8 @@ const route = '/activities/northern-europe/';
 const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
 const errors = [];
 
-async function openPage(viewport) {
-  const page = await browser.newPage({ viewport, reducedMotion: 'reduce' });
+async function openPage(viewport, hasTouch = false) {
+  const page = await browser.newPage({ viewport, hasTouch, reducedMotion: 'reduce' });
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {
     const url = new URL(request.url());
@@ -87,7 +87,7 @@ try {
   await desktop.locator('.leaflet-overlay-pane path').first().waitFor();
   await desktop.screenshot({ path: 'tools/out/northern-europe-desktop-en.png' });
 
-  const phone = await openPage({ width: 360, height: 800 });
+  const phone = await openPage({ width: 360, height: 800 }, true);
   await phone.goto(base + route + '?lang=he');
   await phone.locator('.leaflet-overlay-pane path').first().waitFor();
   assert.equal(await phone.getAttribute('html', 'dir'), 'rtl');
@@ -100,8 +100,28 @@ try {
     });
   }), 'all study locations fit the initial map at phone width');
   await phone.screenshot({ path: 'tools/out/northern-europe-phone-he.png' });
+
+  await phone.locator('#btn-mode-find').tap();
+  for (const [index, [id, name]] of [['place-3', 'Helsinki'], ['place-TA', 'Tallinn']].entries()) {
+    await phone.evaluate(id => {
+      const random = Math.random;
+      try {
+        Math.random = () => (topoData.findIndex(item => item.id === id) + 0.5) / topoData.length;
+        document.getElementById('btn-map-quiz-next').click();
+      } finally {
+        Math.random = random;
+      }
+    }, id);
+    assert.equal(await phone.locator('#map-quiz-target-main').textContent(), name);
+    const dot = phone.locator(`#pin-dom-${id}`);
+    // Send a real touch event at the dot's center even if another pin covers it.
+    await dot.tap({ position: { x: 14, y: 14 }, force: true });
+    assert.equal(await phone.locator('#map-quiz-score').textContent(), String(index + 1), name);
+    assert.equal(await phone.locator('#map-quiz-total').textContent(), String(index + 1), name);
+  }
+
   assert.deepEqual(errors, []);
-  console.log('PASS  Northern Europe hub link, all worksheet names, filters, map quizzes, flashcards, spelling and phone map');
+  console.log('PASS  Northern Europe hub link, worksheet names, filters, quizzes, flashcards, spelling and phone map taps');
 } finally {
   await browser.close();
 }

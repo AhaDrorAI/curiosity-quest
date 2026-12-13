@@ -1142,6 +1142,7 @@
         let map = null;
         let currentTileLayer = null;
         let vectorCountriesLayer = null;
+        let quizLeaderLines = null;
         let markersDict = {};
         let selectedItem = topoData.find(item => item.id === region.initialItem);
         let mapInteractionMode = 'explore'; // 'explore' | 'find' | 'name'
@@ -1282,6 +1283,12 @@
             loadLocalBorders(region.studyCountries);
 
             region.drawGeographicOverlays?.(map);
+            if (region.separateQuizPins) {
+                quizLeaderLines = L.layerGroup().addTo(map);
+                map.on('zoomend', () => {
+                    if (mapInteractionMode !== 'explore') separateQuizPins();
+                });
+            }
             renderLeafletMarkers();
         }
 
@@ -1408,6 +1415,69 @@
             return 'pin-' + cat;
         }
 
+        function availablePinPosition(origin, occupied, viewport) {
+            // Leave a 2px gap between the 28px square hit targets.
+            const spacing = 30;
+            const fits = point => occupied.every(other =>
+                Math.abs(point.x - other.x) >= spacing || Math.abs(point.y - other.y) >= spacing
+            );
+            if (fits(origin)) return origin;
+
+            // Check the spacing boundaries and each axis of the true location.
+            const xs = new Set([origin.x]);
+            const ys = new Set([origin.y]);
+            for (const point of occupied) {
+                xs.add(point.x - spacing).add(point.x + spacing);
+                ys.add(point.y - spacing).add(point.y + spacing);
+            }
+
+            const keepVisible = viewport.contains(origin);
+            if (keepVisible) {
+                xs.add(viewport.min.x).add(viewport.max.x);
+                ys.add(viewport.min.y).add(viewport.max.y);
+            }
+            const { x: width, y: height } = viewport.getSize();
+            const offscreenPenalty = Math.hypot(width, height);
+            let closest = origin;
+            let bestDistance = Infinity;
+            for (const x of xs) for (const y of ys) {
+                const point = L.point(x, y);
+                const distance = origin.distanceTo(point)
+                    + (keepVisible && !viewport.contains(point) ? offscreenPenalty : 0);
+                if (distance < bestDistance && fits(point)) {
+                    closest = point;
+                    bestDistance = distance;
+                }
+            }
+            return closest;
+        }
+
+        function separateQuizPins() {
+            quizLeaderLines.clearLayers();
+            const { min, max } = map.getPixelBounds();
+            const viewport = L.bounds(min.add([14, 14]), max.subtract([14, 14]));
+            const occupied = [];
+            for (const item of topoData) {
+                const marker = markersDict[item.id];
+                if (!marker) continue;
+
+                const location = [item.lat, item.lng];
+                const origin = map.project(location);
+                const position = availablePinPosition(origin, occupied, viewport);
+                occupied.push(position);
+                if (position === origin) {
+                    marker.setLatLng(location);
+                    continue;
+                }
+
+                const offsetLocation = map.unproject(position);
+                marker.setLatLng(offsetLocation);
+                L.polyline([location, offsetLocation], {
+                    color: '#475569', weight: 1.5, interactive: false
+                }).addTo(quizLeaderLines);
+            }
+        }
+
         // Keep marker size constant across zoom levels.
         // כל סימון הוא כפתור שאפשר להגיע אליו במקלדת (Tab) ולבחור ב-Enter או ברווח.
         function renderLeafletMarkers() {
@@ -1471,6 +1541,11 @@
                 }
                 markersDict[item.id] = marker;
             });
+
+            if (quizLeaderLines) {
+                if (isQuiz) separateQuizPins();
+                else quizLeaderLines.clearLayers();
+            }
 
             if (focusedId && markersDict[focusedId]) {
                 const again = markersDict[focusedId].getElement();

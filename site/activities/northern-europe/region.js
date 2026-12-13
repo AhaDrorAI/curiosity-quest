@@ -161,6 +161,7 @@
     miniBounds: { w: -26, e: 42, s: 51.5, n: 74.4 },
     miniInsetScale: 0.35,
     deviceSpeechOnly: true,
+    separateQuizPins: true,
     mapOptions: { minZoom: 2, zoomSnap: 0.25 },
     fitOptions: { padding: [20, 20] },
     quickViews: [
